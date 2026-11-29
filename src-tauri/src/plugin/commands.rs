@@ -232,7 +232,16 @@ impl PluginRuntime {
         dev_ui_roots: HashMap<String, PathBuf>,
     ) -> Result<Self, String> {
         let mut runtime = Self::p0(store)?;
-        runtime.dev_ui_roots = Arc::new(dev_ui_roots);
+        runtime.dev_ui_roots = Arc::new(
+            dev_ui_roots
+                .into_iter()
+                .map(|(app_id, root)| {
+                    fs::canonicalize(root)
+                        .map(|root| (app_id, root))
+                        .map_err(|error| format!("cannot resolve plugin development UI root: {error}"))
+                })
+                .collect::<Result<HashMap<_, _>, _>>()?,
+        );
         Ok(runtime)
     }
 
