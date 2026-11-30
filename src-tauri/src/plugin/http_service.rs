@@ -56,6 +56,14 @@ impl NativeServiceEventSink for TauriEventSink {
         if !native_services.accepts_live_connection(app_id, service_version, generation) {
             return;
         }
+        if app_id == "com.attson.image" && event["type"] == "image.resource.release" {
+            if let (Some(runtime), Some(resource_id)) = (
+                self.0.try_state::<super::commands::PluginRuntime>(),
+                event["resourceId"].as_str(),
+            ) {
+                runtime.release_app_resource(app_id, resource_id);
+            }
+        }
         if let Some(runtime) = self
             .0
             .try_state::<super::auxiliary_window::AuxiliaryWindowRuntime>()
@@ -947,6 +955,9 @@ impl NativeServiceRuntime {
         if !self.resource_connection_is_current(app_id, &plugin.version, generation) {
             return Err(invalid());
         }
+        if !client.resource_is_live(resource_id) {
+            return Err(invalid());
+        }
         let result = client
             .private_request("resource", json!({"resourceId":resource_id}))
             .await
@@ -957,8 +968,12 @@ impl NativeServiceRuntime {
         let runtime = self.clone();
         let id = app_id.to_string();
         let version = plugin.version.clone();
-        let valid: super::frame_resource::ResourceValidity =
-            Arc::new(move || runtime.resource_connection_is_current(&id, &version, generation));
+        let bound_resource_id = resource_id.to_string();
+        let resource_client = client.clone();
+        let valid: super::frame_resource::ResourceValidity = Arc::new(move || {
+            runtime.resource_connection_is_current(&id, &version, generation)
+                && resource_client.resource_is_live(&bound_resource_id)
+        });
         let root = data_directory_for(&self.app_data_root, app_id).map_err(|_| invalid())?;
         let resource = descriptor
             .verify(&root, resource_id, super::frame_resource::now_ms(), valid)
@@ -1073,7 +1088,9 @@ impl NativeServiceRuntime {
             }) {
                 return Err(image_unavailable());
             }
-            public_tokens.insert(grant.as_str().unwrap().to_owned(), public_token);
+            if field == "inputTokens" && kind == "file" {
+                public_tokens.insert(grant.as_str().unwrap().to_owned(), public_token);
+            }
             if let Some(index) = index {
                 params[&field][index] = grant;
             } else {
@@ -1103,14 +1120,21 @@ impl NativeServiceRuntime {
                             .get("inputToken")
                             .and_then(Value::as_str)
                             .and_then(|token| public_tokens.get(token))
-                            .ok_or_else(image_unavailable)?
+                            .ok_or_else(|| {
+                                NativeServiceError::new(
+                                    "IMAGE_SERVICE_RESPONSE_INVALID",
+                                    "Invalid image service response",
+                                )
+                            })?
                             .clone();
                         item["inputToken"] = json!(token);
                     }
                 }
             }
         }
-        if !super::frame_resource::public_image_value(&result) {
+        if !super::frame_resource::public_image_value(&result)
+            || !client.public_image_value(&result)
+        {
             return Err(NativeServiceError::new(
                 "IMAGE_SERVICE_RESPONSE_INVALID",
                 "Invalid image service response",
@@ -2031,6 +2055,28 @@ type PendingResult = Result<Value, NativeServiceError>;
 struct ClientState {
     pending: HashMap<String, oneshot::Sender<PendingResult>>,
     disconnected: Option<NativeServiceError>,
+    selection_requests: HashSet<String>,
+    confidential_grants: HashSet<String>,
+    released_resources: HashSet<String>,
+}
+
+impl ClientState {
+    fn public_image_value(&self, value: &Value) -> bool {
+        let clean = |text: &str| {
+            !self
+                .confidential_grants
+                .iter()
+                .any(|grant| text.contains(grant))
+        };
+        match value {
+            Value::String(text) => clean(text),
+            Value::Array(items) => items.iter().all(|item| self.public_image_value(item)),
+            Value::Object(fields) => fields
+                .iter()
+                .all(|(key, value)| clean(key) && self.public_image_value(value)),
+            _ => true,
+        }
+    }
 }
 
 type SharedClientState = Arc<Mutex<ClientState>>;
@@ -2212,6 +2258,12 @@ impl ServiceClient {
             if let Some(error) = &state.disconnected {
                 return Err(error.clone());
             }
+            if request["kind"] == "selection" {
+                if state.confidential_grants.len() + state.selection_requests.len() >= 4096 {
+                    return Err(image_unavailable());
+                }
+                state.selection_requests.insert(request_id.clone());
+            }
             state.pending.insert(request_id.clone(), sender);
         }
         let _guard = PendingGuard {
@@ -2235,6 +2287,17 @@ impl ServiceClient {
             .expect("HTTP client state mutex poisoned")
             .disconnected
             .is_some()
+    }
+
+    fn public_image_value(&self, value: &Value) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.public_image_value(value))
+    }
+    fn resource_is_live(&self, id: &str) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.disconnected.is_none() && !state.released_resources.contains(id)
+        })
     }
 }
 
@@ -2388,23 +2451,35 @@ async fn read_replies(
         };
         match reply {
             ServiceReply::Response { request_id, result } => {
-                if let Some(sender) = state
-                    .lock()
-                    .expect("HTTP client state mutex poisoned")
-                    .pending
-                    .remove(&request_id)
-                {
+                let mut state = state.lock().expect("HTTP client state mutex poisoned");
+                if app_id == "com.attson.image" && state.selection_requests.remove(&request_id) {
+                    if let Some(grant) = result
+                        .as_str()
+                        .filter(|grant| !grant.is_empty() && grant.len() <= 256)
+                    {
+                        state.confidential_grants.insert(grant.into());
+                    }
+                }
+                if let Some(sender) = state.pending.remove(&request_id) {
                     let _ = sender.send(Ok(result));
                 }
             }
             ServiceReply::Error { request_id, error } => {
-                if let Some(sender) = state
-                    .lock()
-                    .expect("HTTP client state mutex poisoned")
-                    .pending
-                    .remove(&request_id)
-                {
-                    let _ = sender.send(Err(public_service_error(&app_id, error.into())));
+                let mut state = state.lock().expect("HTTP client state mutex poisoned");
+                state.selection_requests.remove(&request_id);
+                let clean = app_id != "com.attson.image"
+                    || state
+                        .public_image_value(&json!({"code":error.code,"message":error.message}));
+                if let Some(sender) = state.pending.remove(&request_id) {
+                    let error = if clean {
+                        public_service_error(&app_id, error.into())
+                    } else {
+                        NativeServiceError::new(
+                            "IMAGE_SERVICE_RESPONSE_INVALID",
+                            "Invalid image service response",
+                        )
+                    };
+                    let _ = sender.send(Err(error));
                 }
             }
             ServiceReply::Event { event } => {
@@ -2422,6 +2497,12 @@ async fn read_replies(
                     event
                 };
                 let event = if app_id == "com.attson.image" {
+                    if !state
+                        .lock()
+                        .is_ok_and(|state| state.public_image_value(&event))
+                    {
+                        continue;
+                    }
                     match super::image_contract::public_event(event) {
                         Some(event) => event,
                         None => continue,
@@ -2429,6 +2510,15 @@ async fn read_replies(
                 } else {
                     event
                 };
+                if app_id == "com.attson.image" && event["type"] == "image.resource.release" {
+                    if let Some(id) = event["resourceId"].as_str() {
+                        state
+                            .lock()
+                            .expect("HTTP client state mutex poisoned")
+                            .released_resources
+                            .insert(id.into());
+                    }
+                }
                 let _ = events.send(event);
             }
             ServiceReply::Handshake { .. } => {
@@ -2442,6 +2532,9 @@ async fn read_replies(
     let senders = {
         let mut state = state.lock().expect("HTTP client state mutex poisoned");
         state.disconnected = Some(disconnect_error.clone());
+        state.selection_requests.clear();
+        state.confidential_grants.clear();
+        state.released_resources.clear();
         state
             .pending
             .drain()
@@ -5560,115 +5653,315 @@ mod tests {
 
     #[tokio::test]
     async fn image_selections_are_private_grants_and_public_batch_tokens_are_restored() {
-        let directory = tempdir().unwrap();
-        let store_root = directory.path().join("plugins");
-        let store = native_service_store_for(
-            &store_root,
-            "com.attson.image",
-            &["host.image.process"],
-            b"signed-service",
-            b"signed-service",
-        );
-        set_background_lifecycle(&store_root, "com.attson.image");
-        let data = directory.path().join("native-services/com.attson.image");
-        std::fs::create_dir_all(&data).unwrap();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        write_test_endpoint(
-            &data.join("service.endpoint.json"),
-            listener.local_addr().unwrap().port(),
-        );
-        let (stop, done) = oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.into_split();
-            let mut reader = BufReader::new(read);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let hello: Value = serde_json::from_str(&line).unwrap();
-            write
-                .write_all(
-                    format!(
-                        "{}\n",
-                        json!({"kind":"handshake","requestId":hello["requestId"]})
+        for method in ["image.compress", "image.exif.strip"] {
+            let directory = tempdir().unwrap();
+            let store_root = directory.path().join("plugins");
+            let store = native_service_store_for(
+                &store_root,
+                "com.attson.image",
+                &["host.image.process"],
+                b"signed-service",
+                b"signed-service",
+            );
+            set_background_lifecycle(&store_root, "com.attson.image");
+            let data = directory.path().join("native-services/com.attson.image");
+            std::fs::create_dir_all(&data).unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            write_test_endpoint(
+                &data.join("service.endpoint.json"),
+                listener.local_addr().unwrap().port(),
+            );
+            let (stop, done) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut reader = BufReader::new(read);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let hello: Value = serde_json::from_str(&line).unwrap();
+                write
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({"kind":"handshake","requestId":hello["requestId"]})
+                        )
+                        .as_bytes(),
                     )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-            for (kind, path, grant) in [
-                ("file", "/selected/input.png", "private-file-grant"),
-                ("directory", "/selected/output", "private-directory-grant"),
-            ] {
+                    .await
+                    .unwrap();
+                for (kind, path, grant) in [
+                    ("file", "/selected/input.png", "private-file-grant"),
+                    ("directory", "/selected/output", "private-directory-grant"),
+                ] {
+                    line.clear();
+                    reader.read_line(&mut line).await.unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["kind"], "selection");
+                    assert!(request.get("method").is_none());
+                    assert_eq!(request["selectionKind"], kind);
+                    assert_eq!(request["path"], path);
+                    write.write_all(format!("{}\n",json!({"kind":"response","requestId":request["requestId"],"result":grant})).as_bytes()).await.unwrap();
+                }
                 line.clear();
                 reader.read_line(&mut line).await.unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(request["kind"], "selection");
-                assert!(request.get("method").is_none());
-                assert_eq!(request["selectionKind"], kind);
-                assert_eq!(request["path"], path);
-                write.write_all(format!("{}\n",json!({"kind":"response","requestId":request["requestId"],"result":grant})).as_bytes()).await.unwrap();
-            }
-            line.clear();
-            reader.read_line(&mut line).await.unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(request["method"], "image.compress");
-            assert_eq!(
-                request["params"],
-                json!({"inputTokens":["private-file-grant"],"outputToken":"private-directory-grant","quality":80})
+                assert_eq!(request["method"], method);
+                assert_eq!(
+                    request["params"],
+                    if method == "image.compress" {
+                        json!({"inputTokens":["private-file-grant"],"outputToken":"private-directory-grant","quality":80})
+                    } else {
+                        json!({"inputToken":"private-file-grant","outputToken":"private-directory-grant"})
+                    }
+                );
+                let result = if method == "image.compress" {
+                    json!({"succeeded":[{"inputToken":"private-file-grant","inputName":"input.png","outputName":"input.jpg","originalSize":10,"compressedSize":8}],"failed":[]})
+                } else {
+                    json!({"outputName":"input-stripped.png"})
+                };
+                write.write_all(format!("{}\n",json!({"kind":"response","requestId":request["requestId"],"result":result})).as_bytes()).await.unwrap();
+                let _ = done.await;
+            });
+            let runtime = NativeServiceRuntime::with_event_sink(
+                store,
+                directory.path().to_path_buf(),
+                Arc::new(NoopEventSink),
             );
-            write.write_all(format!("{}\n",json!({"kind":"response","requestId":request["requestId"],"result":{"succeeded":[{"inputToken":"private-file-grant","inputName":"input.png","outputName":"input.jpg","originalSize":10,"compressedSize":8}],"failed":[]}})).as_bytes()).await.unwrap();
-            let _ = done.await;
-        });
-        let runtime = NativeServiceRuntime::with_event_sink(
-            store,
-            directory.path().to_path_buf(),
-            Arc::new(NoopEventSink),
-        );
-        runtime.connect("com.attson.image").await.unwrap();
-        let (_, generation, _) = runtime.image_context(None).unwrap();
-        let scope = crate::plugin::image_selection::SelectionScope {
-            frame: "frame-1".into(),
-            generation,
-        };
-        let input = runtime
-            .image_selections
-            .lock()
-            .unwrap()
-            .issue(
-                scope.clone(),
-                "file",
-                vec![PathBuf::from("/selected/input.png")],
-            )
-            .unwrap()
-            .remove(0);
-        let output = runtime
-            .image_selections
-            .lock()
-            .unwrap()
-            .issue(scope, "directory", vec![PathBuf::from("/selected/output")])
-            .unwrap()
-            .remove(0);
-        let params = json!({"inputTokens":[input],"outputToken":output,"quality":80});
-        assert!(runtime
-            .request("com.attson.image", "image.compress", params.clone())
-            .await
-            .is_err());
-        assert!(runtime
-            .image_request("other-frame", "image.compress", params.clone(), || true)
-            .await
-            .is_err());
-        let result = runtime
-            .image_request("frame-1", "image.compress", params.clone(), || true)
+            runtime.connect("com.attson.image").await.unwrap();
+            let (_, generation, _) = runtime.image_context(None).unwrap();
+            let scope = crate::plugin::image_selection::SelectionScope {
+                frame: "frame-1".into(),
+                generation,
+            };
+            let input = runtime
+                .image_selections
+                .lock()
+                .unwrap()
+                .issue(
+                    scope.clone(),
+                    "file",
+                    vec![PathBuf::from("/selected/input.png")],
+                )
+                .unwrap()
+                .remove(0);
+            let output = runtime
+                .image_selections
+                .lock()
+                .unwrap()
+                .issue(scope, "directory", vec![PathBuf::from("/selected/output")])
+                .unwrap()
+                .remove(0);
+            let params = if method == "image.compress" {
+                json!({"inputTokens":[input],"outputToken":output,"quality":80})
+            } else {
+                json!({"inputToken":input,"outputToken":output})
+            };
+            assert!(runtime
+                .request("com.attson.image", method, params.clone())
+                .await
+                .is_err());
+            assert!(runtime
+                .image_request("other-frame", method, params.clone(), || true)
+                .await
+                .is_err());
+            let result = runtime
+                .image_request("frame-1", method, params.clone(), || true)
+                .await
+                .unwrap();
+            if method == "image.compress" {
+                assert_eq!(result["succeeded"][0]["inputToken"], input);
+            } else {
+                assert_eq!(result, json!({"outputName":"input-stripped.png"}));
+            }
+            assert!(!result.to_string().contains("private-file-grant"));
+            assert!(runtime
+                .image_request("frame-1", method, params, || true)
+                .await
+                .is_err());
+            let _ = stop.send(());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn confidential_image_grants_cannot_escape_in_results_or_events() {
+        for (method, leak_field) in [
+            ("image.ocr.run", "text"),
+            ("image.exif.read", "value"),
+            ("image.compress", "message"),
+            ("image.compress", "inputToken"),
+        ] {
+            let directory = tempdir().unwrap();
+            let root = directory.path().join("plugins");
+            let store = native_service_store_for(
+                &root,
+                "com.attson.image",
+                &["host.image.process"],
+                b"signed-service",
+                b"signed-service",
+            );
+            set_background_lifecycle(&root, "com.attson.image");
+            let data = directory.path().join("native-services/com.attson.image");
+            std::fs::create_dir_all(&data).unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            write_test_endpoint(
+                &data.join("service.endpoint.json"),
+                listener.local_addr().unwrap().port(),
+            );
+            let (stop, done) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut reader = BufReader::new(read);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let hello: Value = serde_json::from_str(&line).unwrap();
+                write
+                    .write_all(
+                        format!(
+                            "{}\n",
+                            json!({"kind":"handshake","requestId":hello["requestId"]})
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                for kind in if method == "image.compress" {
+                    vec!["file", "directory"]
+                } else {
+                    vec!["file"]
+                } {
+                    line.clear();
+                    reader.read_line(&mut line).await.unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["kind"], "selection");
+                    assert_eq!(request["selectionKind"], kind);
+                    let grant = if kind == "file" {
+                        "private-file-grant"
+                    } else {
+                        "private-directory-grant"
+                    };
+                    write.write_all(format!("{}\n", json!({"kind":"response","requestId":request["requestId"],"result":grant})).as_bytes()).await.unwrap();
+                }
+                for event in [
+                    json!({"type":"image.resource.release","resourceId":"private-file-grant"}),
+                    json!({"type":"image.recording.error","sessionId":"private-file-grant","code":"IMAGE_RECORDING_FAILED","message":"private-file-grant"}),
+                    json!({"type":"image.resource.release","resourceId":"public-resource"}),
+                ] {
+                    write
+                        .write_all(
+                            format!("{}\n", json!({"kind":"event","event":event})).as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], method);
+                let result = match method {
+                    "image.ocr.run" => json!({"text":"recognized private-file-grant text"}),
+                    "image.exif.read" => json!([{"tag":"Comment","value":"private-file-grant"}]),
+                    _ => {
+                        if leak_field == "inputToken" {
+                            json!({"succeeded":[],"failed":[{"inputToken":"private-directory-grant","inputName":"image.png","message":"failed"}]})
+                        } else {
+                            json!({"succeeded":[],"failed":[{"inputToken":"private-file-grant","inputName":"image.png","message":"private-directory-grant"}]})
+                        }
+                    }
+                };
+                write.write_all(format!("{}\n", json!({"kind":"response","requestId":request["requestId"],"result":result})).as_bytes()).await.unwrap();
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                write.write_all(format!("{}\n", json!({"kind":"response","requestId":request["requestId"],"result":{"text":"private-file-grant"}})).as_bytes()).await.unwrap();
+                let _ = done.await;
+            });
+            let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let runtime = NativeServiceRuntime::with_event_sink(
+                store,
+                directory.path().into(),
+                Arc::new(RecordingEventSink { sender }),
+            );
+            runtime.connect("com.attson.image").await.unwrap();
+            let (_, generation, _) = runtime.image_context(None).unwrap();
+            let scope = crate::plugin::image_selection::SelectionScope {
+                frame: "frame".into(),
+                generation,
+            };
+            let input = runtime
+                .image_selections
+                .lock()
+                .unwrap()
+                .issue(
+                    scope.clone(),
+                    "file",
+                    vec![PathBuf::from("/selected/image.png")],
+                )
+                .unwrap()
+                .remove(0);
+            let params = if method == "image.compress" {
+                let output = runtime
+                    .image_selections
+                    .lock()
+                    .unwrap()
+                    .issue(scope, "directory", vec![PathBuf::from("/selected/output")])
+                    .unwrap()
+                    .remove(0);
+                json!({"inputTokens":[input],"outputToken":output,"quality":80})
+            } else if method == "image.ocr.run" {
+                json!({"inputToken":input,"languages":"eng"})
+            } else {
+                json!({"inputToken":input})
+            };
+            let response = runtime
+                .image_request("frame", method, params, || true)
+                .await;
+            assert!(
+                response.is_err(),
+                "private grant leaked from {method}: {response:?}"
+            );
+            assert_eq!(response.unwrap_err().code, "IMAGE_SERVICE_RESPONSE_INVALID");
+            runtime.revoke_image_frame("frame");
+            let response = runtime
+                .image_request(
+                    "next-frame",
+                    "image.blob.cancel",
+                    json!({"sessionId":"blob"}),
+                    || true,
+                )
+                .await;
+            assert!(
+                response.is_err(),
+                "historical private grant leaked: {response:?}"
+            );
+            let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .3;
+            assert_eq!(
+                event,
+                json!({"type":"image.resource.release","resourceId":"public-resource"})
+            );
+            assert!(events.try_recv().is_err());
+            let (_, _, client) = runtime.image_context(None).unwrap();
+            assert!(!client.public_image_value(&json!("private-file-grant")));
+            let mut disconnected = client.subscribe_disconnect();
+            let _ = stop.send(());
+            server.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while disconnected.borrow().is_none() {
+                    disconnected.changed().await.unwrap();
+                }
+            })
             .await
             .unwrap();
-        assert_eq!(result["succeeded"][0]["inputToken"], input);
-        assert!(!result.to_string().contains("private-file-grant"));
-        assert!(runtime
-            .image_request("frame-1", "image.compress", params, || true)
-            .await
-            .is_err());
-        let _ = stop.send(());
-        server.await.unwrap();
+            let state = client.state.lock().unwrap();
+            assert!(state.confidential_grants.is_empty());
+            assert!(state.selection_requests.is_empty());
+            assert!(state.released_resources.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -5804,6 +6097,9 @@ mod tests {
                 assert!(request.get("method").is_none());
                 assert_eq!(request.as_object().unwrap().len(), 3);
                 let id = request["resourceId"].as_str().unwrap();
+                if id == "release" {
+                    write.write_all(format!("{}\n",json!({"kind":"event","event":{"type":"image.resource.release","resourceId":"resource-1"}})).as_bytes()).await.unwrap();
+                }
                 let descriptor = json!({"resourceId":id,"path":if id=="outside"{outside.clone()}else{files.join("media")},"mime":if id=="mime"{"text/html"}else{"video/mp4"},"byteLength":if id=="length"{9}else{10},"generation":"service-1","expiresAtMs":u64::MAX});
                 write.write_all(format!("{}\n",json!({"kind":"response","requestId":request["requestId"],"result":descriptor})).as_bytes()).await.unwrap();
             }
@@ -5846,6 +6142,22 @@ mod tests {
             .resource_descriptor("com.attson.http", "resource-1")
             .await
             .is_err());
+        runtime
+            .resource_descriptor("com.attson.image", "release")
+            .await
+            .unwrap();
+        assert!(
+            !(resource.valid)(),
+            "service release left an existing descriptor live"
+        );
+        assert!(runtime
+            .resource_descriptor("com.attson.image", "resource-1")
+            .await
+            .is_err());
+        let (_, _, resource) = runtime
+            .resource_descriptor("com.attson.image", "resource-2")
+            .await
+            .unwrap();
         let sql = rusqlite::Connection::open(store_root.join("registry.sqlite3")).unwrap();
         sql.execute("UPDATE installed_plugins SET permissions_json='[]'", [])
             .unwrap();

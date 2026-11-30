@@ -179,6 +179,7 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
   const correlationId = options.correlationId ?? crypto.randomUUID();
   const cancelled = new Set<string>();
   const pendingImageRequests = new Set<string>();
+  const releasedImageResources = new Set<string>();
   const selectedFiles = new Map<string, string>();
   const templateSelections = new Map<
     string,
@@ -187,6 +188,7 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
   const consumedTemplateTokens = new Set<string>();
   let handshaken = false;
   let terminated = false;
+  let pinActivationRevision = 0;
 
   function post(message: HostRpcMessage) {
     if (terminated) return;
@@ -196,6 +198,10 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
   }
 
   function success(id: string, result: unknown) {
+    if (options.app.appId === 'com.attson.image' && hasReleasedImageResource(result)) {
+      failure(id, new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid'));
+      return;
+    }
     const message: RpcSuccess = {
       jsonrpc: '2.0',
       id,
@@ -451,11 +457,17 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         const id = requiredString(params.resourceId, 'resourceId', 128);
         if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw invalidParams('resourceId');
         const resolve = request.method === 'host.resources.resolve';
+        if (resolve && (terminated || releasedImageResources.has(id))) throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
+        if (!resolve) releasedImageResources.add(id);
         const operation = resolve ? options.resolveResource : options.releaseResource;
         if (!operation) throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
         try {
           const result = await operation(id);
           if (!resolve) return { released: true };
+          if (terminated || releasedImageResources.has(id)) {
+            await options.releaseResource?.(id);
+            throw new Error('released resource');
+          }
           const resource = exactRecord(result, ['resourceId', 'url', 'mime', 'byteLength', 'width', 'height'], 'resource');
           if (resource.resourceId !== id || typeof resource.url !== 'string'
             || !/^http:\/\/127\.0\.0\.1:\d+\/[a-zA-Z0-9/_-]+\/__host_resources\/[a-zA-Z0-9_-]+$/.test(resource.url)
@@ -799,12 +811,45 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     return dispatch({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, id: '', method: 'host.resources.resolve', params: { resourceId } }, () => {});
   }
 
+  function hasReleasedImageResource(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const object = value as Record<string, unknown>;
+    return typeof object.resourceId === 'string' && releasedImageResources.has(object.resourceId)
+      || Object.values(object).some(hasReleasedImageResource);
+  }
+
+  async function forwardImageEvent(event: Record<string, unknown>) {
+    try {
+      let params: unknown = event;
+      if (event.type === 'image.resource.release') {
+        await dispatch({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, id: '', method: 'host.resources.release', params: { resourceId: event.resourceId } }, () => {});
+      } else if (event.type === 'image.recording.completed') {
+        const { type, ...resource } = event;
+        params = { type, ...await publicImageResult('image.recording.stop', resource, resolveImageResource) as Record<string, unknown> };
+      }
+      if (event.type !== 'image.resource.release' && hasReleasedImageResource(params)) return;
+      post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.image.event', params });
+    } catch { /* An unavailable or revoked resource must not reach the destination. */ }
+  }
+
+  async function forwardImagePin(payload: unknown, revision: number) {
+    try {
+      const input = exactRecord(payload, ['resourceId'], 'payload');
+      const frame = await resolveImageResource(requiredString(input.resourceId, 'resourceId', 128)) as Record<string, unknown>;
+      const { resourceId, mime, byteLength, width, height } = frame;
+      const resource = await publicImageResult('image.blob.finish', { resourceId, mime, byteLength, width, height }, async () => frame);
+      if (revision !== pinActivationRevision || releasedImageResources.has(String(resourceId))) return;
+      post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.ui.activated', params: { windowId: 'pin', payload: resource } });
+    } catch { /* Pin activations require a live image in this frame. */ }
+  }
+
   function notifyNativeServiceEvent(event: unknown) {
     if (!handshaken || terminated || apiVersion !== '2.0') return;
     if (options.app.appId === 'com.attson.image') {
-      if (!options.app.enabled || !options.app.permissions.includes('host.image.capture')) return;
-      const clean = publicImageEvent(event);
-      if (clean) post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.image.event', params: clean });
+      const clean = publicImageEvent(event) as Record<string, unknown> | null;
+      if (!clean || !options.app.enabled) return;
+      if (clean.type !== 'image.resource.release' && !options.app.permissions.includes('host.image.capture')) return;
+      void forwardImageEvent(clean);
       return;
     }
     const method = nativeServiceEventMethod(event, options.app.permissions);
@@ -909,6 +954,10 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     notifyActivated(payload) {
       if (!handshaken || terminated || !options.windowId) return;
       if (messageBytes(payload) > AUXILIARY_PAYLOAD_MAX_BYTES) return;
+      if (options.app.appId === 'com.attson.image' && options.windowId === 'pin') {
+        if (options.app.enabled && options.app.permissions.includes('host.image.capture')) void forwardImagePin(payload, ++pinActivationRevision);
+        return;
+      }
       post({
         jsonrpc: '2.0',
         apiVersion,

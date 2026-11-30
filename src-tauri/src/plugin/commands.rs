@@ -464,6 +464,10 @@ impl PluginRuntime {
     pub(super) fn revoke_app_resources(&self, app_id: &str) {
         self.frame_sessions.revoke_app_resources(app_id);
     }
+    pub(super) fn release_app_resource(&self, app_id: &str, resource_id: &str) {
+        self.frame_sessions
+            .release_app_resource(app_id, resource_id);
+    }
 
     pub(super) fn revoke_frame_session(&self, session_id: &str) {
         self.frame_sessions.revoke(session_id);
@@ -1401,6 +1405,9 @@ pub async fn plugin_resolve_frame_resource(
     auxiliary
         .authorize_frame_app(&session_id, window.label(), &app_id)
         .map_err(|_| invalid())?;
+    let revision = runtime
+        .frame_sessions
+        .resource_revision(&session_id, &app_id)?;
     let (plugin, _, resource) = native_services
         .resource_descriptor(&app_id, &resource_id)
         .await
@@ -1408,9 +1415,13 @@ pub async fn plugin_resolve_frame_resource(
     auxiliary
         .authorize_frame_app(&session_id, window.label(), &app_id)
         .map_err(|_| invalid())?;
-    runtime
-        .frame_sessions
-        .register_resource(&session_id, &app_id, &plugin.version, resource)
+    runtime.frame_sessions.register_resource(
+        &session_id,
+        &app_id,
+        &plugin.version,
+        resource,
+        revision,
+    )
 }
 
 #[tauri::command]

@@ -36,6 +36,18 @@ fn clear_resources(resources: &ResourceMap) {
         }
     }
 }
+fn release_resources(resources: &ResourceMap, resource_id: &str) {
+    if let Ok(mut resources) = resources.write() {
+        resources.retain(|_, value| {
+            if value.resource_id == resource_id {
+                value.revoked.store(true, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
 
 const MAX_REQUEST_HEADER_BYTES: usize = 16 * 1024;
 
@@ -58,6 +70,7 @@ struct SessionControl {
     launch_token: String,
     scope: Option<(String, String)>,
     resources: ResourceMap,
+    resource_revision: u64,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +132,7 @@ impl FrameSessionRuntime {
                 launch_token: launch_token.clone(),
                 scope,
                 resources,
+                resource_revision: 0,
             },
         );
         Ok(FrameSessionDescriptor {
@@ -143,6 +157,7 @@ impl FrameSessionRuntime {
         app_id: &str,
         version: &str,
         resource: VerifiedResource,
+        revision: u64,
     ) -> Result<PublicFrameResource, PluginCommandError> {
         let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
         let session = sessions
@@ -154,7 +169,10 @@ impl FrameSessionRuntime {
                     .is_some_and(|(id, v)| id == app_id && v == version)
             })
             .ok_or_else(invalid_resource)?;
-        if !(resource.valid)() || now_ms() > resource.descriptor.expires_at_ms {
+        if session.resource_revision != revision
+            || !(resource.valid)()
+            || now_ms() > resource.descriptor.expires_at_ms
+        {
             return Err(invalid_resource());
         }
         let token = Uuid::new_v4().simple().to_string();
@@ -183,6 +201,30 @@ impl FrameSessionRuntime {
         );
         Ok(public)
     }
+    pub(super) fn resource_revision(
+        &self,
+        session_id: &str,
+        app_id: &str,
+    ) -> Result<u64, PluginCommandError> {
+        self.sessions
+            .lock()
+            .map_err(|_| invalid_resource())?
+            .get(session_id)
+            .filter(|session| session.scope.as_ref().is_some_and(|(id, _)| id == app_id))
+            .map(|session| session.resource_revision)
+            .ok_or_else(invalid_resource)
+    }
+    pub(super) fn release_app_resource(&self, app_id: &str, resource_id: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            for session in sessions
+                .values_mut()
+                .filter(|session| session.scope.as_ref().is_some_and(|(id, _)| id == app_id))
+            {
+                session.resource_revision = session.resource_revision.saturating_add(1);
+                release_resources(&session.resources, resource_id);
+            }
+        }
+    }
     pub(super) fn release_resource(
         &self,
         session_id: &str,
@@ -190,9 +232,9 @@ impl FrameSessionRuntime {
         version: &str,
         resource_id: &str,
     ) -> Result<(), PluginCommandError> {
-        let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
+        let mut sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
         let session = sessions
-            .get(session_id)
+            .get_mut(session_id)
             .filter(|session| {
                 session
                     .scope
@@ -200,23 +242,17 @@ impl FrameSessionRuntime {
                     .is_some_and(|(id, v)| id == app_id && v == version)
             })
             .ok_or_else(invalid_resource)?;
-        let mut resources = session.resources.write().map_err(|_| invalid_resource())?;
-        resources.retain(|_, value| {
-            if value.resource_id == resource_id {
-                value.revoked.store(true, Ordering::Release);
-                false
-            } else {
-                true
-            }
-        });
+        session.resource_revision = session.resource_revision.saturating_add(1);
+        release_resources(&session.resources, resource_id);
         Ok(())
     }
     pub(super) fn revoke_app_resources(&self, app_id: &str) {
-        if let Ok(sessions) = self.sessions.lock() {
+        if let Ok(mut sessions) = self.sessions.lock() {
             for session in sessions
-                .values()
+                .values_mut()
                 .filter(|s| s.scope.as_ref().is_some_and(|(id, _)| id == app_id))
             {
+                session.resource_revision = session.resource_revision.saturating_add(1);
                 clear_resources(&session.resources);
             }
         }
@@ -1108,6 +1144,23 @@ mod tests {
         root: &std::path::Path,
         valid: super::super::frame_resource::ResourceValidity,
     ) -> super::super::frame_resource::PublicFrameResource {
+        let verified = verified_video(root, valid);
+        runtime
+            .register_resource(
+                session,
+                "com.attson.image",
+                "1.0.0",
+                verified,
+                runtime
+                    .resource_revision(session, "com.attson.image")
+                    .unwrap(),
+            )
+            .unwrap()
+    }
+    fn verified_video(
+        root: &std::path::Path,
+        valid: super::super::frame_resource::ResourceValidity,
+    ) -> super::super::frame_resource::VerifiedResource {
         let descriptor = serde_json::from_value::<
             super::super::frame_resource::PrivateResourceDescriptor,
         >(serde_json::json!({
@@ -1115,10 +1168,102 @@ mod tests {
             "generation":"service-generation", "expiresAtMs":u64::MAX
         }))
         .unwrap();
-        let verified = descriptor.verify(root, "video-1", 0, valid).unwrap();
+        descriptor.verify(root, "video-1", 0, valid).unwrap()
+    }
+    #[test]
+    fn release_invalidates_pending_registration_recovers_capacity_and_obeys_service_scope() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let other = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let unrelated = runtime
+            .start_scoped("other.app", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let resources: Vec<_> = (0..128)
+            .map(|_| {
+                register_video(
+                    &runtime,
+                    &session.session_id,
+                    root.path(),
+                    Arc::new(|| true),
+                )
+            })
+            .collect();
+        let other_resource =
+            register_video(&runtime, &other.session_id, root.path(), Arc::new(|| true));
+        let unrelated_resource = runtime
+            .register_resource(
+                &unrelated.session_id,
+                "other.app",
+                "1.0.0",
+                verified_video(root.path(), Arc::new(|| true)),
+                0,
+            )
+            .unwrap();
+        let revision = runtime
+            .resource_revision(&session.session_id, "com.attson.image")
+            .unwrap();
+        let late = verified_video(root.path(), Arc::new(|| true));
         runtime
-            .register_resource(session, "com.attson.image", "1.0.0", verified)
-            .unwrap()
+            .release_resource(&session.session_id, "com.attson.image", "1.0.0", "video-1")
+            .unwrap();
+        for resource in [&resources[0], &resources[127]] {
+            assert!(
+                response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                    .starts_with("HTTP/1.1 404 Not Found\r\n")
+            );
+        }
+        assert!(response_text(&request(
+            &other_resource.url,
+            "GET",
+            &route(&other_resource.url),
+            &[]
+        ))
+        .starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(
+            runtime
+                .register_resource(
+                    &session.session_id,
+                    "com.attson.image",
+                    "1.0.0",
+                    late,
+                    revision
+                )
+                .is_err(),
+            "a resolve started before release re-registered the resource"
+        );
+        let recovered: Vec<_> = (0..128)
+            .map(|_| {
+                register_video(
+                    &runtime,
+                    &session.session_id,
+                    root.path(),
+                    Arc::new(|| true),
+                )
+            })
+            .collect();
+        runtime.release_app_resource("com.attson.image", "video-1");
+        for resource in [&recovered[0], &recovered[127], &other_resource] {
+            assert!(
+                response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                    .starts_with("HTTP/1.1 404 Not Found\r\n")
+            );
+        }
+        assert!(response_text(&request(
+            &unrelated_resource.url,
+            "GET",
+            &route(&unrelated_resource.url),
+            &[]
+        ))
+        .starts_with("HTTP/1.1 200 OK\r\n"));
+        runtime.revoke(&session.session_id);
+        runtime.revoke(&other.session_id);
+        runtime.revoke(&unrelated.session_id);
     }
     #[test]
     fn resources_are_random_same_origin_scoped_and_support_head_and_bounded_ranges() {
@@ -1339,7 +1484,15 @@ mod tests {
             .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
             .unwrap();
         let resource = runtime
-            .register_resource(&session.session_id, "com.attson.image", "1.0.0", verified)
+            .register_resource(
+                &session.session_id,
+                "com.attson.image",
+                "1.0.0",
+                verified,
+                runtime
+                    .resource_revision(&session.session_id, "com.attson.image")
+                    .unwrap(),
+            )
             .unwrap();
         let url = url::Url::parse(&resource.url).unwrap();
         let mut socket = TcpStream::connect(url.socket_addrs(|| None).unwrap()[0]).unwrap();

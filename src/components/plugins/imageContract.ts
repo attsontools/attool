@@ -162,7 +162,7 @@ export async function publicImageResult(method: string, value: unknown, resolve?
         || frame.width !== undefined && frame.width !== result.width || frame.height !== undefined && frame.height !== result.height) {
         throw new Error('HOST_RESOURCE_INVALID');
       }
-      return { ...result, ...(resolved as Record<string, unknown>), width: result.width, height: result.height };
+      return { ...result, resourceUrl: frame.url };
     }
     if (Object.hasOwn(result, 'preview')) return { ...result, preview: await publicImageResult('image.blob.finish', result.preview, resolve) };
   }
@@ -272,7 +272,7 @@ export function publicImageEvent(value: unknown): unknown | null {
   if (!value || typeof value !== 'object') return null;
   const event = value as Record<string, unknown>;
   if (event.type === 'image.resource.release') return object({ type: oneOf(event.type), resourceId: id })(event) ? event : null;
-  if (event.type === 'image.recording.completed') return object({ type: oneOf(event.type), ...resourceShape })(event) && resource(Object.fromEntries(Object.keys(resourceShape).map(key => [key, event[key]]))) ? event : null;
+  if (event.type === 'image.recording.completed') return object({ type: oneOf(event.type), ...resourceShape })(event) && String(event.mime).startsWith('video/') && resource(Object.fromEntries(Object.keys(resourceShape).map(key => [key, event[key]]))) ? event : null;
   if (event.type === 'image.capture.failed' || event.type === 'image.recording.error') {
     const shape: Shape = { type: oneOf(event.type), code: value => typeof value === 'string' && IMAGE_ERROR_CODES.has(value), message: value => typeof value === 'string' && value.length <= 512 };
     if (event.type === 'image.recording.error') shape.sessionId = id;

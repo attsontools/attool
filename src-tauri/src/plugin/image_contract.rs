@@ -285,8 +285,8 @@ pub(super) fn selection_fields(
         ));
     }
     let output = match method {
-        "image.compress" | "image.convert" => Some("directory"),
-        "image.exif.strip" | "image.output.write" | "image.recording.save" => Some("save"),
+        "image.compress" | "image.convert" | "image.exif.strip" => Some("directory"),
+        "image.output.write" | "image.recording.save" => Some("save"),
         _ => None,
     };
     if let Some(kind) = output {
@@ -507,16 +507,7 @@ pub(super) fn public_event(mut event: Value) -> Option<Value> {
                     ("type", |v| v == "image.recording.completed"),
                     ("resourceId", id),
                     ("mime", |v| {
-                        matches!(
-                            v.as_str(),
-                            Some(
-                                "image/png"
-                                    | "image/jpeg"
-                                    | "image/webp"
-                                    | "video/mp4"
-                                    | "video/webm"
-                            )
-                        )
+                        matches!(v.as_str(), Some("video/mp4" | "video/webm"))
                     }),
                     ("byteLength", |v| number(v, 1, 4 * 1024 * 1024 * 1024)),
                     ("width", |v| number(v, 0, 32768)),
@@ -560,6 +551,13 @@ pub(super) fn public_event(mut event: Value) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn recording_completion_requires_video_media() {
+        for mime in ["image/png", "image/jpeg", "image/webp"] {
+            assert!(public_event(json!({"type":"image.recording.completed","resourceId":"video-1","mime":mime,"byteLength":10,"width":2,"height":2})).is_none());
+        }
+        assert!(public_event(json!({"type":"image.recording.completed","resourceId":"video-1","mime":"video/mp4","byteLength":10,"width":0,"height":0})).is_some());
+    }
     #[test]
     fn native_image_events_reject_private_and_unknown_fields() {
         assert!(
