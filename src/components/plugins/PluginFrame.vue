@@ -262,6 +262,16 @@ function handleLoad() {
     resizeAuxiliaryWindow: props.auxiliary ? (size: HostUiSize) => controlAuxiliary({ kind: 'resize', ...size }) : undefined,
     startAuxiliaryDrag: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'startDrag' }); } : undefined,
     setAuxiliaryInputRegion: props.auxiliary ? async (region: HostUiInputRegion | null) => { await controlAuxiliary({ kind: 'setInputRegion', region }); } : undefined,
+    frameOrigin: new URL(resourceSession.url).origin,
+    shortcutState: () => invoke('plugin_shortcut_state', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId
+    }),
+    resolveResource: (resourceId) => invoke('plugin_resolve_frame_resource', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, resourceId
+    }),
+    releaseResource: (resourceId) => invoke('plugin_release_frame_resource', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, resourceId
+    }),
     requestNativeService: props.app.nativeService
       ? (method, params) => invoke('plugin_native_service_request', {
           appId: props.app.appId,

@@ -1356,3 +1356,54 @@ describe('plugin host session', () => {
     session.terminate();
   });
 });
+
+
+describe('frame resource bridge', () => {
+  const image: InstalledPlugin = {
+    ...clipboard, appId: 'com.attson.image', permissions: ['host.image.process', 'host.ui.shortcuts', 'host.ui.auxiliary'],
+  };
+  async function call(app: InstalledPlugin, method: string, params: unknown, adapter: (resourceId: string) => Promise<unknown>) {
+    const port = new FakePort();
+    createPluginHostSession({ app, port, theme: () => 'dark', notify: vi.fn(), saveFile: vi.fn(),
+      ...{ frameOrigin: 'http://127.0.0.1:1234', resolveResource: adapter, releaseResource: adapter, shortcutState: () => adapter('') } });
+    const send = (id: string, name: string, value: unknown = {}) => port.receive({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: app.appId, method: name, params: value
+    });
+    send('handshake', 'host.handshake'); await flush();
+    send('resource', method, params); await flush();
+    return port.sent.at(-1);
+  }
+  it('resolves opaque IDs and exposes only the path-free frame descriptor', async () => {
+    const resource = { resourceId: 'opaque-id', url: 'http://127.0.0.1:1234/token/__host_resources/random', mime: 'image/png', byteLength: 10 };
+    const result = await call(image, 'host.resources.resolve', { resourceId: 'opaque-id' }, async () => resource);
+    expect(result).toMatchObject({ id: 'resource', result: resource });
+  });
+  it('rejects caller paths, extra fields, other apps and permission loss', async () => {
+    for (const params of [{ resourceId: '/private/file' }, { resourceId: 'id', path: '/private/file' }, { resourceId: 'a'.repeat(129) }]) {
+      expect(await call(image, 'host.resources.resolve', params, async () => ({ leaked: true }))).toMatchObject({ error: { data: { code: 'HOST_INVALID_PARAMS' } } });
+    }
+    expect(await call(clipboard, 'host.resources.resolve', { resourceId: 'id' }, async () => ({}))).toMatchObject({ error: { data: { code: 'HOST_PERMISSION_DENIED' } } });
+    expect(await call({ ...image, permissions: [] }, 'host.resources.release', { resourceId: 'id' }, async () => ({}))).toMatchObject({ error: { data: { code: 'HOST_PERMISSION_DENIED' } } });
+  });
+  it('scrubs private descriptors and errors, and caps Image envelopes at 2 MiB', async () => {
+    expect(await call(image, 'host.resources.resolve', { resourceId: 'id' }, async () => ({ path: '/private/secret' }))).toMatchObject({ error: { data: { code: 'HOST_RESOURCE_INVALID' } } });
+    const failed = await call(image, 'host.resources.resolve', { resourceId: 'id' }, async () => { throw new Error('/private/secret'); });
+    expect(JSON.stringify(failed)).not.toContain('/private/secret');
+    expect(await call(image, 'host.resources.resolve', { resourceId: 'id', ignored: 'x'.repeat(2 * 1024 * 1024) }, async () => ({}))).toMatchObject({ error: { data: { code: 'HOST_MESSAGE_TOO_LARGE' } } });
+  });
+  it('provides generic shortcut state for declared targets and scrubs failures', async () => {
+    const state = { available: false, unavailableReason: 'Global shortcuts are unavailable in this Wayland session', registrationError: null,
+      entries: [{ id: 'capture', windowId: 'history', systemShortcutCommand: 'attool --plugin-window com.attson.image/history' }] };
+    expect(await call(image, 'host.shortcuts.getState', {}, async () => state)).toMatchObject({ result: state });
+    expect(await call(image, 'host.shortcuts.getState', { payload: {} }, async () => state)).toMatchObject({ error: { data: { code: 'HOST_INVALID_PARAMS' } } });
+    const response = await call(image, 'host.shortcuts.getState', {}, async () => { throw new Error('/private/secret'); });
+    expect(JSON.stringify(response)).not.toContain('/private/secret');
+  });
+  it('rejects resource origins, bounds and dimensions that violate the frame contract', async () => {
+    const base = { resourceId: 'id', url: 'http://127.0.0.1:1234/token/__host_resources/random', mime: 'image/png', byteLength: 10 };
+    for (const change of [{ url: 'http://127.0.0.1:9999/token/__host_resources/random' }, { byteLength: 51 * 1024 * 1024 }, { width: 40000, height: 1 }, { width: 1 }, { width: 'private', height: 'private' }]) {
+      expect(await call(image, 'host.resources.resolve', { resourceId: 'id' }, async () => ({ ...base, ...change }))).toMatchObject({ error: { data: { code: 'HOST_RESOURCE_INVALID' } } });
+    }
+  });
+
+});

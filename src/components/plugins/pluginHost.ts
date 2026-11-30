@@ -144,6 +144,10 @@ type SessionOptions = {
   copyText?(text: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
   requestNativeService?(method: string, params: unknown): Promise<unknown>;
+  frameOrigin?: string;
+  shortcutState?(): Promise<unknown>;
+  resolveResource?(resourceId: string): Promise<unknown>;
+  releaseResource?(resourceId: string): Promise<unknown>;
   activateApp?(request: AppActivationRequest): AcceptedAppActivation | Promise<AcceptedAppActivation>;
   openAuxiliaryWindow?(input: HostUiOpenRequest): Promise<unknown>;
   closeAuxiliaryWindow?(): Promise<void>;
@@ -166,8 +170,9 @@ class RpcDispatchError extends Error {
 
 export function createPluginHostSession(options: SessionOptions): PluginHostSession {
   const apiVersion: ApiVersion = options.app.nativeService ? '2.0' : '1.0';
-  const maxMessageBytes = options.maxMessageBytes
-    ?? (apiVersion === '2.0' ? HTTP_MAX_MESSAGE_BYTES : LEGACY_MAX_MESSAGE_BYTES);
+  const maxMessageBytes = options.app.appId === 'com.attson.image'
+    ? Math.min(options.maxMessageBytes ?? 2 * 1024 * 1024, 2 * 1024 * 1024)
+    : options.maxMessageBytes ?? (apiVersion === '2.0' ? HTTP_MAX_MESSAGE_BYTES : LEGACY_MAX_MESSAGE_BYTES);
   const sessionId = options.sessionId ?? crypto.randomUUID();
   const correlationId = options.correlationId ?? crypto.randomUUID();
   const cancelled = new Set<string>();
@@ -404,6 +409,63 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
             throw new RpcDispatchError(reason.stableCode, reason.message, -32003);
           }
           throw reason;
+        }
+      }
+      case 'host.shortcuts.getState': {
+        requirePermission('host.ui.shortcuts');
+        requirePermission('host.ui.auxiliary');
+        exactRecord(request.params, [], 'params');
+        if (!options.app.enabled || options.app.nativeService?.lifecycle !== 'background' || !options.shortcutState) {
+          throw new RpcDispatchError('HOST_SHORTCUT_UNAVAILABLE', 'Shortcut registration is unavailable');
+        }
+        try {
+          const state = exactRecord(await options.shortcutState(), ['available', 'unavailableReason', 'registrationError', 'entries'], 'state');
+          if (typeof state.available !== 'boolean' || !Array.isArray(state.entries) || state.entries.length > 2
+            || (state.unavailableReason !== null && state.unavailableReason !== 'Global shortcuts are unavailable in this Wayland session')
+            || (state.registrationError !== null && !['HOST_SHORTCUT_INVALID', 'HOST_SHORTCUT_REGISTRATION_FAILED', 'HOST_SHORTCUT_ROLLBACK_FAILED', 'HOST_SHORTCUT_UNREGISTER_FAILED'].includes(String(state.registrationError)))) {
+            throw new Error('invalid shortcut state');
+          }
+          for (const value of state.entries) {
+            const entry = exactRecord(value, ['id', 'windowId', 'systemShortcutCommand'], 'entry');
+            if (typeof entry.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(entry.id)
+              || typeof entry.windowId !== 'string' || !Object.prototype.hasOwnProperty.call(options.app.windows, entry.windowId)
+              || (entry.systemShortcutCommand !== null && entry.systemShortcutCommand !== `attool --plugin-window ${options.app.appId}/${entry.windowId}`)) {
+              throw new Error('invalid shortcut target');
+            }
+          }
+          return state;
+        } catch {
+          throw new RpcDispatchError('HOST_SHORTCUT_UNAVAILABLE', 'Shortcut registration is unavailable');
+        }
+      }
+      case 'host.resources.resolve':
+      case 'host.resources.release': {
+        if (options.app.appId !== 'com.attson.image' || !options.app.enabled || !options.app.nativeService
+          || !options.app.permissions.some((p) => p === 'host.image.process' || p === 'host.image.capture')) {
+          throw new RpcDispatchError('HOST_PERMISSION_DENIED', 'Frame resource permission is not granted', -32003);
+        }
+        const params = exactRecord(request.params, ['resourceId'], 'params');
+        const id = requiredString(params.resourceId, 'resourceId', 128);
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw invalidParams('resourceId');
+        const resolve = request.method === 'host.resources.resolve';
+        const operation = resolve ? options.resolveResource : options.releaseResource;
+        if (!operation) throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
+        try {
+          const result = await operation(id);
+          if (!resolve) return { released: true };
+          const resource = exactRecord(result, ['resourceId', 'url', 'mime', 'byteLength', 'width', 'height'], 'resource');
+          if (resource.resourceId !== id || typeof resource.url !== 'string'
+            || !/^http:\/\/127\.0\.0\.1:\d+\/[a-zA-Z0-9/_-]+\/__host_resources\/[a-zA-Z0-9_-]+$/.test(resource.url)
+            || !['image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'video/webm'].includes(String(resource.mime))
+            || new URL(resource.url).origin !== options.frameOrigin
+            || !Number.isSafeInteger(resource.byteLength) || Number(resource.byteLength) <= 0
+            || Number(resource.byteLength) > (String(resource.mime).startsWith('video/') ? 4 * 1024 ** 3 : 50 * 1024 ** 2)
+            || !validResourceDimensions(resource.width, resource.height)) {
+            throw new Error('invalid resource');
+          }
+          return resource;
+        } catch {
+          throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
         }
       }
       case 'host.ui.open': {
@@ -825,6 +887,14 @@ function validateClipboardParams(method: string, value: unknown): unknown {
     throw invalidParams('params.limit');
   }
   return params;
+}
+
+function validResourceDimensions(width: unknown, height: unknown): boolean {
+  if (width === undefined && height === undefined) return true;
+  if (width === 0 && height === 0) return true;
+  return Number.isInteger(width) && Number.isInteger(height)
+    && Number(width) > 0 && Number(height) > 0 && Number(width) <= 32768 && Number(height) <= 32768
+    && Number(width) * Number(height) <= 100_000_000;
 }
 
 function assertClipboardResult(method: string, value: unknown) {

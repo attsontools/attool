@@ -43,6 +43,7 @@ struct NativeOpenToken {
     epoch: u64,
     service_version: String,
     service_generation: u64,
+    shortcut_activation: bool,
 }
 
 impl NativeOpenIngress {
@@ -60,6 +61,7 @@ impl NativeOpenIngress {
             epoch: state.epoch,
             service_version: service_version.into(),
             service_generation,
+            shortcut_activation: false,
         };
         state.queued.push_back(Box::pin(work(token)));
         if !state.draining {
@@ -636,6 +638,22 @@ impl AuxiliaryWindowRuntime {
         Ok(())
     }
 
+    pub(super) fn authorize_frame_app(
+        &self,
+        session: &str,
+        label: &str,
+        app_id: &str,
+    ) -> Result<(), AuxiliaryWindowError> {
+        let policy = self.policy.lock().map_err(|_| state_lock_error())?;
+        if policy.authorize(session, label)?.app_id != app_id {
+            return Err(session_error());
+        }
+        Ok(())
+    }
+    pub(super) fn invalidate_native(&self, app_id: &str) {
+        let _ = self.native_ingress.invalidate(app_id);
+    }
+
     pub fn revoke_frame(
         &self,
         app: &AppHandle,
@@ -716,6 +734,12 @@ impl AuxiliaryWindowRuntime {
     }
     fn close_app_locked(&self, app: &AppHandle, app_id: &str) -> Result<(), AuxiliaryWindowError> {
         self.native_ingress.invalidate(app_id)?;
+        if let Some(shortcuts) = app.try_state::<super::shortcuts::ShortcutRuntime>() {
+            shortcuts.clear_app(app, app_id);
+        }
+        if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
+            runtime.revoke_app_resources(app_id);
+        }
         let (labels, sessions) = self
             .policy
             .lock()
@@ -737,6 +761,9 @@ impl AuxiliaryWindowRuntime {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.native_ingress.invalidate_all();
+        if let Some(shortcuts) = app.try_state::<super::shortcuts::ShortcutRuntime>() {
+            shortcuts.clear_all(app);
+        }
         let apps = self
             .policy
             .lock()
@@ -944,13 +971,111 @@ impl AuxiliaryWindowRuntime {
         let service_is_current = app
             .try_state::<super::http_service::NativeServiceRuntime>()
             .is_some_and(|runtime| {
-                runtime.accepts_live_connection(
-                    &token.app_id,
-                    &token.service_version,
-                    token.service_generation,
-                )
+                runtime
+                    .current_plugin(
+                        &token.app_id,
+                        &token.service_version,
+                        token.service_generation,
+                    )
+                    .ok()
+                    .is_some_and(|plugin| {
+                        !token.shortcut_activation
+                            || plugin
+                                .native_service
+                                .as_ref()
+                                .is_some_and(|service| service.lifecycle == "background")
+                                && plugin.permissions.iter().any(|p| p == "host.ui.shortcuts")
+                    })
             });
-        self.native_ingress.is_current(token, service_is_current)
+        !self.shutdown.is_closing() && self.native_ingress.is_current(token, service_is_current)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn open_external(
+        &self,
+        app: &AppHandle,
+        app_id: &str,
+        window_id: &str,
+    ) -> Result<(), AuxiliaryWindowError> {
+        let plugin = self
+            .store
+            .lock()
+            .map_err(|_| state_lock_error())?
+            .list()
+            .map_err(|_| session_error())?
+            .into_iter()
+            .find(|plugin| {
+                plugin.app_id == app_id
+                    && plugin.enabled
+                    && plugin.windows.contains_key(window_id)
+                    && plugin.permissions.iter().any(|p| p == "host.ui.auxiliary")
+            })
+            .ok_or_else(session_error)?;
+        if plugin.permissions.iter().any(|p| p == "host.ui.shortcuts") {
+            if !plugin
+                .native_service
+                .as_ref()
+                .is_some_and(|service| service.lifecycle == "background")
+            {
+                return Err(session_error());
+            }
+            let services = app
+                .try_state::<super::http_service::NativeServiceRuntime>()
+                .ok_or_else(session_error)?;
+            services
+                .connect(app_id)
+                .await
+                .map_err(|_| session_error())?;
+            let (version, generation) = services.live_identity(app_id).ok_or_else(session_error)?;
+            self.route_shortcut_activation(app, app_id, &version, generation, window_id);
+            Ok(())
+        } else {
+            self.open_owned(
+                app,
+                app_id,
+                window_id,
+                json!({"source":"systemShortcut"}),
+                None,
+                None,
+            )
+            .await
+            .map(|_| ())
+        }
+    }
+
+    pub(super) fn route_shortcut_activation(
+        &self,
+        app: &AppHandle,
+        app_id: &str,
+        version: &str,
+        generation: u64,
+        window_id: &str,
+    ) {
+        let runtime = self.clone();
+        let app = app.clone();
+        let app_id = app_id.to_string();
+        let queued_app = app_id.clone();
+        let window_id = window_id.to_string();
+        let _ = self
+            .native_ingress
+            .enqueue(&queued_app, version, generation, move |mut token| {
+                token.shortcut_activation = true;
+                async move {
+                    if let Err(error) = runtime
+                        .open_owned(
+                            &app,
+                            &app_id,
+                            &window_id,
+                            json!({"source":"globalShortcut"}),
+                            None,
+                            Some(&token),
+                        )
+                        .await
+                    {
+                        eprintln!("Cannot activate shortcut window [{}]", error.code);
+                    }
+                }
+            });
     }
 
     pub fn route_native_event(
@@ -961,6 +1086,36 @@ impl AuxiliaryWindowRuntime {
         service_generation: u64,
         event: Value,
     ) {
+        if app_id == "com.attson.image" && !super::frame_resource::public_image_value(&event) {
+            return;
+        }
+        if event.get("type").and_then(Value::as_str) == Some("host.shortcuts.sync") {
+            let runtime = self.clone();
+            let app = app.clone();
+            let app_id = app_id.to_string();
+            let queued_app = app_id.clone();
+            let _ = self.native_ingress.enqueue(
+                &queued_app,
+                service_version,
+                service_generation,
+                move |token| async move {
+                    if runtime.native_open_is_current(&app, &token) {
+                        if let Some(shortcuts) =
+                            app.try_state::<super::shortcuts::ShortcutRuntime>()
+                        {
+                            shortcuts.sync(
+                                &app,
+                                &app_id,
+                                &token.service_version,
+                                token.service_generation,
+                                event,
+                            );
+                        }
+                    }
+                },
+            );
+            return;
+        }
         if event.get("type").and_then(Value::as_str) == Some("host.ui.open") {
             let Some(window_id) = event.get("windowId").and_then(Value::as_str) else {
                 return;

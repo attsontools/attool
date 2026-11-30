@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,7 +14,29 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{commands::PluginCommandError, install::PluginAsset};
+use super::{
+    commands::PluginCommandError,
+    frame_resource::{
+        invalid_resource, now_ms, same_file, PublicFrameResource, VerifiedResource,
+        RESOURCE_NAMESPACE,
+    },
+    install::PluginAsset,
+};
+
+const MAX_RESOURCE_RANGE_BYTES: u64 = 8 * 1024 * 1024;
+type ResourceMap = Arc<RwLock<HashMap<String, Arc<StoredResource>>>>;
+struct StoredResource {
+    resource_id: String,
+    resource: Mutex<VerifiedResource>,
+    revoked: AtomicBool,
+}
+fn clear_resources(resources: &ResourceMap) {
+    if let Ok(mut resources) = resources.write() {
+        for (_, resource) in resources.drain() {
+            resource.revoked.store(true, Ordering::Release);
+        }
+    }
+}
 
 const MAX_REQUEST_HEADER_BYTES: usize = 16 * 1024;
 
@@ -34,6 +56,9 @@ struct SessionControl {
     accepting: Arc<AtomicBool>,
     available: Arc<RwLock<bool>>,
     thread: JoinHandle<()>,
+    launch_token: String,
+    scope: Option<(String, String)>,
+    resources: ResourceMap,
 }
 
 #[derive(Clone, Default)]
@@ -44,6 +69,15 @@ pub struct FrameSessionRuntime {
 impl FrameSessionRuntime {
     pub(super) fn start(
         &self,
+        entry: &str,
+        reader: FrameAssetReader,
+    ) -> Result<FrameSessionDescriptor, PluginCommandError> {
+        self.start_bound(None, entry, reader)
+    }
+
+    fn start_bound(
+        &self,
+        scope: Option<(String, String)>,
         entry: &str,
         reader: FrameAssetReader,
     ) -> Result<FrameSessionDescriptor, PluginCommandError> {
@@ -60,6 +94,7 @@ impl FrameSessionRuntime {
         let available = Arc::new(RwLock::new(true));
         let server_accepting = accepting.clone();
         let server_available = available.clone();
+        let resources = ResourceMap::default();
         let server_session = Session {
             address,
             origin,
@@ -67,6 +102,7 @@ impl FrameSessionRuntime {
             session_id: session_id.clone(),
             launch_token: launch_token.clone(),
             reader,
+            resources: resources.clone(),
         };
         let thread = thread::Builder::new()
             .name(format!("plugin-frame-{session_id}"))
@@ -81,6 +117,9 @@ impl FrameSessionRuntime {
                 accepting,
                 available,
                 thread,
+                launch_token: launch_token.clone(),
+                scope,
+                resources,
             },
         );
         Ok(FrameSessionDescriptor {
@@ -88,6 +127,100 @@ impl FrameSessionRuntime {
             launch_token,
             url,
         })
+    }
+
+    pub(super) fn start_scoped(
+        &self,
+        app_id: &str,
+        version: &str,
+        entry: &str,
+        reader: FrameAssetReader,
+    ) -> Result<FrameSessionDescriptor, PluginCommandError> {
+        self.start_bound(Some((app_id.into(), version.into())), entry, reader)
+    }
+    pub(super) fn register_resource(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        version: &str,
+        resource: VerifiedResource,
+    ) -> Result<PublicFrameResource, PluginCommandError> {
+        let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
+        let session = sessions
+            .get(session_id)
+            .filter(|session| {
+                session
+                    .scope
+                    .as_ref()
+                    .is_some_and(|(id, v)| id == app_id && v == version)
+            })
+            .ok_or_else(invalid_resource)?;
+        if !(resource.valid)() || now_ms() > resource.descriptor.expires_at_ms {
+            return Err(invalid_resource());
+        }
+        let token = Uuid::new_v4().simple().to_string();
+        let mut resources = session.resources.write().map_err(|_| invalid_resource())?;
+        if resources.len() >= 128 {
+            return Err(invalid_resource());
+        }
+        let public = PublicFrameResource {
+            resource_id: resource.descriptor.resource_id.clone(),
+            url: format!(
+                "http://{}/{session_id}/{}/{RESOURCE_NAMESPACE}{token}",
+                session.address, session.launch_token
+            ),
+            mime: resource.descriptor.mime.clone(),
+            byte_length: resource.descriptor.byte_length,
+            width: resource.descriptor.width,
+            height: resource.descriptor.height,
+        };
+        resources.insert(
+            token,
+            Arc::new(StoredResource {
+                resource_id: public.resource_id.clone(),
+                resource: Mutex::new(resource),
+                revoked: AtomicBool::new(false),
+            }),
+        );
+        Ok(public)
+    }
+    pub(super) fn release_resource(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        version: &str,
+        resource_id: &str,
+    ) -> Result<(), PluginCommandError> {
+        let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
+        let session = sessions
+            .get(session_id)
+            .filter(|session| {
+                session
+                    .scope
+                    .as_ref()
+                    .is_some_and(|(id, v)| id == app_id && v == version)
+            })
+            .ok_or_else(invalid_resource)?;
+        let mut resources = session.resources.write().map_err(|_| invalid_resource())?;
+        resources.retain(|_, value| {
+            if value.resource_id == resource_id {
+                value.revoked.store(true, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        Ok(())
+    }
+    pub(super) fn revoke_app_resources(&self, app_id: &str) {
+        if let Ok(sessions) = self.sessions.lock() {
+            for session in sessions
+                .values()
+                .filter(|s| s.scope.as_ref().is_some_and(|(id, _)| id == app_id))
+            {
+                clear_resources(&session.resources);
+            }
+        }
     }
 
     pub fn revoke(&self, session_id: &str) -> bool {
@@ -100,6 +233,7 @@ impl FrameSessionRuntime {
             return false;
         };
         control.accepting.store(false, Ordering::Release);
+        clear_resources(&control.resources);
         if let Ok(mut available) = control.available.write() {
             *available = false;
         }
@@ -117,6 +251,7 @@ struct Session {
     session_id: String,
     launch_token: String,
     reader: FrameAssetReader,
+    resources: ResourceMap,
 }
 
 fn validate_entry(entry: &str, reader: &FrameAssetReader) -> Result<(), PluginCommandError> {
@@ -188,6 +323,7 @@ fn serve_request(
     session: &Session,
     available: &RwLock<bool>,
 ) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let availability = match available.read() {
@@ -247,6 +383,9 @@ fn serve_request(
             return write_error(&mut stream, 400, "Bad Request", "PLUGIN_ASSET_PATH_INVALID")
         }
     };
+    if let Some(token) = relative.strip_prefix(RESOURCE_NAMESPACE) {
+        return serve_resource(&mut stream, session, &request, token);
+    }
     let asset = match (session.reader)(&relative) {
         Ok(asset) => asset,
         Err(error) => {
@@ -285,6 +424,169 @@ fn serve_request(
     }
     drop(availability);
     Ok(())
+}
+
+fn resource_is_current(resource: &VerifiedResource) -> bool {
+    (resource.valid)()
+        && now_ms() <= resource.descriptor.expires_at_ms
+        && std::fs::metadata(&resource.descriptor.path)
+            .ok()
+            .zip(resource.file.metadata().ok())
+            .is_some_and(|(path, file)| {
+                path.len() == resource.descriptor.byte_length && same_file(&path, &file)
+            })
+}
+
+fn serve_resource(
+    stream: &mut TcpStream,
+    session: &Session,
+    request: &Request,
+    token: &str,
+) -> io::Result<()> {
+    let stored = session
+        .resources
+        .read()
+        .ok()
+        .and_then(|resources| resources.get(token).cloned());
+    let Some(stored) = stored else {
+        return write_resource_error(stream, request, 404, "Not Found", "HOST_RESOURCE_NOT_FOUND");
+    };
+    let mut resource = match stored.resource.lock() {
+        Ok(resource)
+            if !stored.revoked.load(Ordering::Acquire) && resource_is_current(&resource) =>
+        {
+            resource
+        }
+        _ => return write_resource_error(stream, request, 410, "Gone", "HOST_RESOURCE_REVOKED"),
+    };
+    let length = resource.descriptor.byte_length;
+    let range = match request.header("range") {
+        Some(range) if resource.descriptor.mime.starts_with("video/") => {
+            match byte_range(range, length) {
+                Some(range) => Some(range),
+                None => return write_range_error(stream, length),
+            }
+        }
+        Some(_) => return write_range_error(stream, length),
+        None => None,
+    };
+    let (start, end) = range.unwrap_or((0, length - 1));
+    let mut headers = vec![
+        ("Content-Type", resource.descriptor.mime.clone()),
+        ("Content-Length", (end - start + 1).to_string()),
+        ("Cache-Control", "no-store".into()),
+        ("X-Content-Type-Options", "nosniff".into()),
+        ("Cross-Origin-Resource-Policy", "same-origin".into()),
+        ("Access-Control-Allow-Origin", session.origin.clone()),
+        ("Referrer-Policy", "no-referrer".into()),
+        ("Content-Security-Policy", "default-src 'none'".into()),
+    ];
+    if resource.descriptor.mime.starts_with("video/") {
+        headers.push(("Accept-Ranges", "bytes".into()));
+    }
+    if range.is_some() {
+        headers.push(("Content-Range", format!("bytes {start}-{end}/{length}")));
+    }
+    write_headers(
+        stream,
+        if range.is_some() { 206 } else { 200 },
+        if range.is_some() {
+            "Partial Content"
+        } else {
+            "OK"
+        },
+        &headers,
+    )?;
+    if request.method == "HEAD" {
+        return Ok(());
+    }
+    resource.file.seek(SeekFrom::Start(start))?;
+    let mut remaining = end - start + 1;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        if stored.revoked.load(Ordering::Acquire) || !resource_is_current(&resource) {
+            break;
+        }
+        let count = resource
+            .file
+            .read(&mut buffer[..remaining.min(64 * 1024) as usize])?;
+        if count == 0 {
+            break;
+        }
+        stream.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
+fn write_resource_error(
+    stream: &mut TcpStream,
+    request: &Request,
+    status: u16,
+    reason: &str,
+    code: &str,
+) -> io::Result<()> {
+    write_headers(
+        stream,
+        status,
+        reason,
+        &[
+            ("Content-Type", "text/plain; charset=utf-8".into()),
+            ("Content-Length", code.len().to_string()),
+            ("Cache-Control", "no-store".into()),
+            ("X-Content-Type-Options", "nosniff".into()),
+        ],
+    )?;
+    if request.method == "GET" {
+        stream.write_all(code.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn byte_range(value: &str, length: u64) -> Option<(u64, u64)> {
+    let value = value.strip_prefix("bytes=")?;
+    let (start, end) = value.split_once('-')?;
+    if value.contains(',')
+        || !start.bytes().all(|v| v.is_ascii_digit())
+        || !end.bytes().all(|v| v.is_ascii_digit())
+    {
+        return None;
+    }
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().ok()?;
+        if suffix == 0 || suffix > MAX_RESOURCE_RANGE_BYTES {
+            return None;
+        }
+        return Some((length.saturating_sub(suffix), length.checked_sub(1)?));
+    }
+    let start = start.parse::<u64>().ok()?;
+    if start >= length {
+        return None;
+    }
+    let end = if end.is_empty() {
+        length
+            .saturating_sub(1)
+            .min(start.saturating_add(MAX_RESOURCE_RANGE_BYTES - 1))
+    } else {
+        end.parse::<u64>().ok()?
+    };
+    if end < start || end.checked_sub(start)?.checked_add(1)? > MAX_RESOURCE_RANGE_BYTES {
+        return None;
+    }
+    Some((start, end.min(length - 1)))
+}
+fn write_range_error(stream: &mut TcpStream, length: u64) -> io::Result<()> {
+    write_headers(
+        stream,
+        416,
+        "Range Not Satisfiable",
+        &[
+            ("Content-Range", format!("bytes */{length}")),
+            ("Content-Length", "0".into()),
+            ("Cache-Control", "no-store".into()),
+            ("X-Content-Type-Options", "nosniff".into()),
+        ],
+    )
 }
 
 struct Request {
@@ -333,7 +635,16 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Request, RequestErr
             return Err(RequestError::HeadersTooLarge);
         }
         let (name, value) = line.split_once(':').ok_or(RequestError::Invalid)?;
-        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if let Some(previous) = headers.get_mut(&name) {
+            if name != "range" {
+                return Err(RequestError::Invalid);
+            }
+            *previous = format!("{previous},{value}");
+        } else {
+            headers.insert(name, value.to_string());
+        }
     }
     Ok(Request {
         method,
@@ -557,7 +868,7 @@ mod tests {
     use std::{
         collections::HashMap,
         io::{Read, Write},
-        net::TcpStream,
+        net::{TcpListener, TcpStream},
         sync::Arc,
     };
 
@@ -599,6 +910,23 @@ mod tests {
         write!(stream, "\r\n").unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).unwrap();
+        let headers_end = response
+            .windows(4)
+            .position(|value| value == b"\r\n\r\n")
+            .expect("HTTP response headers");
+        let headers = std::str::from_utf8(&response[..headers_end]).unwrap();
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let expected = if method == "HEAD" { 0 } else { length };
+        assert_eq!(
+            response.len() - headers_end - 4,
+            expected,
+            "HTTP response body is incomplete"
+        );
         response
     }
 
@@ -609,6 +937,43 @@ mod tests {
 
     fn response_text(response: &[u8]) -> &str {
         std::str::from_utf8(response).unwrap()
+    }
+
+    #[test]
+    fn inherited_nonblocking_connections_wait_for_complete_request_headers() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(address).unwrap();
+        let (connection, _) = listener.accept().unwrap();
+        connection.set_nonblocking(true).unwrap();
+        let session = super::Session {
+            address,
+            origin: format!("http://{address}"),
+            entry: "ui/index.html".into(),
+            session_id: "session".into(),
+            launch_token: "launch".into(),
+            reader: reader(),
+            resources: Default::default(),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let result = super::serve_request(connection, &session, &std::sync::RwLock::new(true));
+            sender.send(result).unwrap();
+        });
+        assert!(matches!(
+            receiver.recv_timeout(std::time::Duration::from_millis(20)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        write!(
+            client,
+            "GET /session/launch/ui/index.html HTTP/1.1\r\nHost: {address}\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        receiver.recv().unwrap().unwrap();
+        server.join().unwrap();
     }
 
     #[test]
@@ -713,5 +1078,273 @@ mod tests {
                 .unwrap()[0]
         )
         .is_err());
+    }
+    #[test]
+    fn reserved_resource_namespace_never_reads_signed_assets() {
+        let ordinary = reader();
+        let assets: FrameAssetReader = Arc::new(move |relative| {
+            if relative.starts_with("__host_resources/") {
+                return Ok(PluginAsset {
+                    bytes: b"must not serve".to_vec(),
+                    content_type: "text/plain",
+                });
+            }
+            ordinary(relative)
+        });
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime.start("ui/index.html", assets).unwrap();
+        let prefix = route(&session.url)
+            .strip_suffix("ui/index.html")
+            .unwrap()
+            .to_string();
+        let response = request(
+            &session.url,
+            "GET",
+            &format!("{prefix}__host_resources/known"),
+            &[],
+        );
+        assert!(response_text(&response).starts_with("HTTP/1.1 404 Not Found\r\n"));
+        runtime.revoke(&session.session_id);
+    }
+
+    fn register_video(
+        runtime: &FrameSessionRuntime,
+        session: &str,
+        root: &std::path::Path,
+        valid: super::super::frame_resource::ResourceValidity,
+    ) -> super::super::frame_resource::PublicFrameResource {
+        let descriptor = serde_json::from_value::<
+            super::super::frame_resource::PrivateResourceDescriptor,
+        >(serde_json::json!({
+            "resourceId":"video-1", "path": root.join("video"), "mime":"video/mp4", "byteLength":10,
+            "generation":"service-generation", "expiresAtMs":u64::MAX
+        }))
+        .unwrap();
+        let verified = descriptor.verify(root, "video-1", 0, valid).unwrap();
+        runtime
+            .register_resource(session, "com.attson.image", "1.0.0", verified)
+            .unwrap()
+    }
+    #[test]
+    fn resources_are_random_same_origin_scoped_and_support_head_and_bounded_ranges() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let other = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let a = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(|| true),
+        );
+        let b = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(|| true),
+        );
+        assert_ne!(a.url, b.url);
+        assert_eq!(
+            url::Url::parse(&a.url).unwrap().origin(),
+            url::Url::parse(&session.url).unwrap().origin()
+        );
+        assert!(!serde_json::to_string(&a)
+            .unwrap()
+            .contains(&root.path().to_string_lossy().to_string()));
+        let full = request(&a.url, "GET", &route(&a.url), &[]);
+        let full = response_text(&full);
+        assert!(full.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(full.ends_with("0123456789"));
+        for header in [
+            "Content-Type: video/mp4\r\n",
+            "Cache-Control: no-store\r\n",
+            "X-Content-Type-Options: nosniff\r\n",
+            "Accept-Ranges: bytes\r\n",
+        ] {
+            assert!(full.contains(header));
+        }
+        let head = request(&a.url, "HEAD", &route(&a.url), &[]);
+        assert!(response_text(&head).ends_with("\r\n\r\n"));
+        assert!(response_text(&head).contains("Content-Length: 10\r\n"));
+        for (range, body, content_range) in [
+            ("bytes=2-5", "2345", "bytes 2-5/10"),
+            ("bytes=8-", "89", "bytes 8-9/10"),
+            ("bytes=-3", "789", "bytes 7-9/10"),
+        ] {
+            let response = request(&a.url, "GET", &route(&a.url), &[("Range", range)]);
+            let response = response_text(&response);
+            assert!(response.starts_with("HTTP/1.1 206 Partial Content\r\n"));
+            assert!(response.ends_with(body));
+            assert!(response.contains(&format!("Content-Range: {content_range}\r\n")));
+        }
+        for range in [
+            "bytes=0-1,4-5",
+            "bytes=10-",
+            "bytes=8-2",
+            "bytes=-0",
+            "bytes=0-999999999999999999999",
+            "items=0-1",
+            "bytes=",
+            "bytes=0-10485760",
+        ] {
+            let response = request(&a.url, "GET", &route(&a.url), &[("Range", range)]);
+            assert!(
+                response_text(&response).starts_with("HTTP/1.1 416 Range Not Satisfiable\r\n"),
+                "{range}"
+            );
+        }
+        let duplicate = request(
+            &a.url,
+            "GET",
+            &route(&a.url),
+            &[("Range", "bytes=0-1"), ("Range", "bytes=3-4")],
+        );
+        assert!(response_text(&duplicate).starts_with("HTTP/1.1 416 Range Not Satisfiable\r\n"));
+        let cross = request(&other.url, "GET", &route(&a.url), &[]);
+        assert!(response_text(&cross).starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        runtime.revoke(&session.session_id);
+        runtime.revoke(&other.session_id);
+    }
+    #[test]
+    fn resources_die_on_release_app_invalidation_and_service_generation_change() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let current = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let check = current.clone();
+        let a = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(move || check.load(std::sync::atomic::Ordering::Acquire)),
+        );
+        current.store(false, std::sync::atomic::Ordering::Release);
+        assert!(response_text(&request(&a.url, "GET", &route(&a.url), &[]))
+            .starts_with("HTTP/1.1 410 Gone\r\n"));
+        let b = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(|| true),
+        );
+        runtime
+            .release_resource(&session.session_id, "com.attson.image", "1.0.0", "video-1")
+            .unwrap();
+        assert!(response_text(&request(&b.url, "GET", &route(&b.url), &[]))
+            .starts_with("HTTP/1.1 404 Not Found\r\n"));
+        let c = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(|| true),
+        );
+        runtime.revoke_app_resources("com.attson.image");
+        assert!(response_text(&request(&c.url, "GET", &route(&c.url), &[]))
+            .starts_with("HTTP/1.1 404 Not Found\r\n"));
+        let d = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(|| true),
+        );
+        std::fs::remove_file(root.path().join("video")).unwrap();
+        assert!(response_text(&request(&d.url, "GET", &route(&d.url), &[]))
+            .starts_with("HTTP/1.1 410 Gone\r\n"));
+        assert!(runtime
+            .release_resource(&session.session_id, "com.attson.image", "2.0.0", "video-1")
+            .is_err());
+        assert!(runtime
+            .release_resource(&session.session_id, "another.app", "1.0.0", "video-1")
+            .is_err());
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn resource_head_errors_have_headers_without_a_body() {
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let prefix = route(&session.url)
+            .strip_suffix("ui/index.html")
+            .unwrap()
+            .to_string();
+        let missing = request(
+            &session.url,
+            "HEAD",
+            &format!("{prefix}__host_resources/unknown"),
+            &[],
+        );
+        assert!(response_text(&missing).starts_with("HTTP/1.1 404 Not Found\r\n"));
+        assert!(response_text(&missing).ends_with("\r\n\r\n"));
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn releasing_a_resource_does_not_wait_for_an_inflight_validation() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let block = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocked = block.clone();
+        let (started, seen) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let resumed = std::sync::Mutex::new(resumed);
+        let resource = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(move || {
+                if blocked.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    let _ = started.send(());
+                    let _ = resumed.lock().unwrap().recv();
+                }
+                true
+            }),
+        );
+        block.store(true, std::sync::atomic::Ordering::Release);
+        let url = url::Url::parse(&resource.url).unwrap();
+        let mut socket = TcpStream::connect(url.socket_addrs(|| None).unwrap()[0]).unwrap();
+        write!(
+            socket,
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            url.path(),
+            url.host_str().unwrap(),
+            url.port().unwrap()
+        )
+        .unwrap();
+        seen.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let release = runtime.clone();
+        let id = session.session_id.clone();
+        let worker = std::thread::spawn(move || {
+            let result = release.release_resource(&id, "com.attson.image", "1.0.0", "video-1");
+            let _ = sent.send(result);
+        });
+        let completed = received.recv_timeout(std::time::Duration::from_millis(500));
+        let _ = resume.send(());
+        drop(socket);
+        worker.join().unwrap();
+        assert!(
+            response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                .starts_with("HTTP/1.1 404 Not Found\r\n")
+        );
+        runtime.revoke(&session.session_id);
+        assert!(
+            completed.is_ok(),
+            "resource release waited for inflight validation"
+        );
     }
 }

@@ -104,34 +104,10 @@ fn parse_plugin_window_identity(value: &str) -> Option<CommandRequest> {
 }
 
 fn plugin_window_request(app_id: &str, window_id: &str) -> Option<CommandRequest> {
-    let app_id_bytes = app_id.as_bytes();
-    let valid_app_id = app_id.len() <= 128
-        && app_id_bytes
-            .iter()
-            .any(|value| matches!(value, b'.' | b'-'))
-        && app_id_bytes
-            .first()
-            .is_some_and(|value| value.is_ascii_lowercase() || value.is_ascii_digit())
-        && app_id_bytes
-            .last()
-            .is_some_and(|value| value.is_ascii_lowercase() || value.is_ascii_digit())
-        && app_id_bytes.iter().all(|value| {
-            value.is_ascii_lowercase() || value.is_ascii_digit() || matches!(value, b'.' | b'-')
-        })
-        && app_id_bytes
-            .windows(2)
-            .all(|pair| !(matches!(pair[0], b'.' | b'-') && matches!(pair[1], b'.' | b'-')));
-    let valid_window_id = !window_id.is_empty()
-        && window_id.len() <= 64
-        && window_id
-            .bytes()
-            .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-')
-        && !window_id.starts_with('-')
-        && !window_id.ends_with('-')
-        && !window_id.contains("--");
-    (valid_app_id && valid_window_id).then(|| CommandRequest::PluginWindow {
-        app_id: app_id.to_string(),
-        window_id: window_id.to_string(),
+    let target = crate::plugin::external_command::parse_target(&format!("{app_id}/{window_id}"))?;
+    Some(CommandRequest::PluginWindow {
+        app_id: target.app_id,
+        window_id: target.window_id,
     })
 }
 
@@ -145,14 +121,9 @@ fn trigger_command(app: &AppHandle, request: CommandRequest) -> Result<(), Strin
             let runtime = app
                 .try_state::<crate::plugin::auxiliary_window::AuxiliaryWindowRuntime>()
                 .ok_or_else(|| "插件窗口运行时尚未就绪".to_string())?;
-            tauri::async_runtime::block_on(runtime.open(
-                app,
-                &app_id,
-                &window_id,
-                serde_json::json!({ "source": "systemShortcut" }),
-            ))
-            .map(|_| ())
-            .map_err(|error| format!("{}: {}", error.code, error.message))
+            tauri::async_runtime::block_on(runtime.open_external(app, &app_id, &window_id))
+                .map(|_| ())
+                .map_err(|error| format!("{}: {}", error.code, error.message))
         }
         CommandRequest::Recording => {
             trigger_recording_overlay(app);
@@ -326,10 +297,7 @@ mod tests {
             parse_command_message("capture\n"),
             Some(CommandRequest::Capture)
         );
-        assert_eq!(
-            parse_command_message("clipboard-history\n"),
-            None
-        );
+        assert_eq!(parse_command_message("clipboard-history\n"), None);
         assert_eq!(
             parse_command_message("recording\n"),
             Some(CommandRequest::Recording)

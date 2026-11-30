@@ -480,6 +480,7 @@ pub fn run() {
             let plugin_runtime = plugin::commands::PluginRuntime::p0(plugin_store.clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(plugin_runtime);
+            app.manage(plugin::shortcuts::ShortcutRuntime::default());
             app.manage(plugin::auxiliary_window::AuxiliaryWindowRuntime::new(
                 plugin_store.clone(),
             ));
@@ -598,6 +599,9 @@ pub fn run() {
             plugin::commands::plugin_read_entry_html,
             plugin::commands::plugin_read_probe_entry_html,
             plugin::commands::plugin_create_frame_session,
+            plugin::commands::plugin_resolve_frame_resource,
+            plugin::commands::plugin_release_frame_resource,
+            plugin::shortcuts::plugin_shortcut_state,
             plugin::commands::plugin_create_probe_frame_session,
             plugin::commands::plugin_revoke_frame_session,
             plugin::commands::plugin_list_history,
