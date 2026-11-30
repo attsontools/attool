@@ -206,6 +206,17 @@ fn file_identity(file: &File) -> io::Result<FileIdentity> {
 }
 
 #[cfg(unix)]
+fn resource_open_flags(os: &str, architecture: &str, directory: bool) -> io::Result<i32> {
+    let (no_follow, directory_flag, close_on_exec, nonblock) = match (os, architecture) {
+        ("macos", "aarch64" | "x86_64") => (0x100, 0x100000, 0x1000000, 4),
+        ("linux", "x86_64") => (0x20000, 0x10000, 0x80000, 0x800),
+        ("linux", "aarch64") => (0x8000, 0x4000, 0x80000, 0x800),
+        _ => return Err(io::Error::other("Resource open flags are unavailable")),
+    };
+    Ok(no_follow | close_on_exec | nonblock | if directory { directory_flag } else { 0 })
+}
+
+#[cfg(unix)]
 fn open_bound_file(path: &Path) -> io::Result<(File, Vec<FileIdentity>)> {
     use std::{
         ffi::CString,
@@ -215,22 +226,6 @@ fn open_bound_file(path: &Path) -> io::Result<(File, Vec<FileIdentity>)> {
         },
         path::Component,
     };
-    #[cfg(target_os = "macos")]
-    const NO_FOLLOW: i32 = 0x100;
-    #[cfg(not(target_os = "macos"))]
-    const NO_FOLLOW: i32 = 0x20000;
-    #[cfg(target_os = "macos")]
-    const DIRECTORY: i32 = 0x100000;
-    #[cfg(not(target_os = "macos"))]
-    const DIRECTORY: i32 = 0x10000;
-    #[cfg(target_os = "macos")]
-    const CLOSE_ON_EXEC: i32 = 0x1000000;
-    #[cfg(not(target_os = "macos"))]
-    const CLOSE_ON_EXEC: i32 = 0x80000;
-    #[cfg(target_os = "macos")]
-    const NONBLOCK: i32 = 4;
-    #[cfg(not(target_os = "macos"))]
-    const NONBLOCK: i32 = 0x800;
     extern "C" {
         fn openat(directory: i32, path: *const std::ffi::c_char, flags: i32, ...) -> i32;
     }
@@ -251,7 +246,7 @@ fn open_bound_file(path: &Path) -> io::Result<(File, Vec<FileIdentity>)> {
     for (index, component) in components.iter().enumerate() {
         let name = CString::new(component.as_os_str().as_bytes())?;
         let directory = index + 1 < components.len();
-        let flags = NO_FOLLOW | CLOSE_ON_EXEC | NONBLOCK | if directory { DIRECTORY } else { 0 };
+        let flags = resource_open_flags(std::env::consts::OS, std::env::consts::ARCH, directory)?;
         let handle = unsafe { openat(current.as_raw_fd(), name.as_ptr(), flags) };
         if handle < 0 {
             return Err(io::Error::last_os_error());
@@ -371,6 +366,29 @@ mod tests {
     use serde_json::json;
     fn descriptor(root: &Path, mime: &str, length: u64) -> PrivateResourceDescriptor {
         serde_json::from_value(json!({"resourceId":"resource-1","path":root.join("media"),"mime":mime,"byteLength":length,"generation":"generation-1","expiresAtMs":1000})).unwrap()
+    }
+    #[test]
+    #[cfg(unix)]
+    fn resource_open_flags_preserve_no_follow_and_directory_semantics_for_each_release_abi() {
+        for (os, architecture, file_flags, directory_flags) in [
+            ("linux", "aarch64", 0x88800, 0x8c800),
+            ("linux", "x86_64", 0xa0800, 0xb0800),
+            ("macos", "aarch64", 0x1000104, 0x1100104),
+            ("macos", "x86_64", 0x1000104, 0x1100104),
+        ] {
+            assert_eq!(
+                resource_open_flags(os, architecture, false).unwrap(),
+                file_flags,
+                "{os}/{architecture} regular file ABI"
+            );
+            assert_eq!(
+                resource_open_flags(os, architecture, true).unwrap(),
+                directory_flags,
+                "{os}/{architecture} directory ABI"
+            );
+        }
+        assert!(resource_open_flags("linux", "unsupported", true).is_err());
+        assert!(resource_open_flags("unsupported", "aarch64", false).is_err());
     }
     #[test]
     fn verifies_service_files_without_exposing_private_fields() {
