@@ -110,6 +110,9 @@ export interface HostSelectedPath {
   name: string;
 }
 
+export interface HostUiSize { width: number; height: number }
+export interface HostUiInputRegion extends HostUiSize { x: number; y: number }
+
 export interface HostUiOpenRequest {
   windowId: string;
   payload: unknown;
@@ -144,6 +147,9 @@ type SessionOptions = {
   activateApp?(request: AppActivationRequest): AcceptedAppActivation | Promise<AcceptedAppActivation>;
   openAuxiliaryWindow?(input: HostUiOpenRequest): Promise<unknown>;
   closeAuxiliaryWindow?(): Promise<void>;
+  resizeAuxiliaryWindow?(size: HostUiSize): Promise<unknown>;
+  startAuxiliaryDrag?(): Promise<void>;
+  setAuxiliaryInputRegion?(region: HostUiInputRegion | null): Promise<void>;
   onHandshake?(): void;
   maxMessageBytes?: number;
 };
@@ -402,7 +408,7 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       }
       case 'host.ui.open': {
         requirePermission('host.ui.auxiliary');
-        const params = asRecord(request.params);
+        const params = exactRecord(request.params, ['windowId', 'payload'], 'params');
         const windowId = requiredString(params.windowId, 'windowId', 64);
         if (!Object.prototype.hasOwnProperty.call(options.app.windows, windowId)) {
           throw new RpcDispatchError(
@@ -426,8 +432,40 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         }
         return options.openAuxiliaryWindow({ windowId, payload });
       }
+      case 'host.ui.resize': {
+        requireAuxiliaryPresentation('floatingPin');
+        const params = exactRecord(request.params, ['width', 'height'], 'params');
+        const size = { width: boundedNumber(params.width, 1, 4096), height: boundedNumber(params.height, 1, 4096) };
+        if (!options.resizeAuxiliaryWindow) throw uiUnavailable();
+        return options.resizeAuxiliaryWindow(size);
+      }
+      case 'host.ui.startDrag': {
+        requireAuxiliaryPresentation('floatingPin');
+        exactRecord(request.params, [], 'params');
+        if (!options.startAuxiliaryDrag) throw uiUnavailable();
+        await options.startAuxiliaryDrag();
+        return { started: true };
+      }
+      case 'host.ui.setInputRegion': {
+        requireAuxiliaryPresentation('fullscreenOverlay');
+        const params = exactRecord(request.params, ['region'], 'params');
+        let region: HostUiInputRegion | null = null;
+        if (params.region !== null) {
+          const value = exactRecord(params.region, ['x', 'y', 'width', 'height'], 'region');
+          region = {
+            x: boundedNumber(value.x, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+            y: boundedNumber(value.y, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+            width: boundedNumber(value.width, 0, Number.MAX_SAFE_INTEGER),
+            height: boundedNumber(value.height, 0, Number.MAX_SAFE_INTEGER)
+          };
+        }
+        if (!options.setAuxiliaryInputRegion) throw uiUnavailable();
+        await options.setAuxiliaryInputRegion(region);
+        return { updated: true };
+      }
       case 'host.ui.close': {
         requirePermission('host.ui.auxiliary');
+        exactRecord(request.params, [], 'params');
         if (!options.windowId || !options.closeAuxiliaryWindow) {
           throw new RpcDispatchError(
             'HOST_UI_UNAVAILABLE',
@@ -602,6 +640,13 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       return result;
     } catch (reason) {
       throw reason instanceof RpcDispatchError ? reason : templateServiceError(reason);
+    }
+  }
+
+  function requireAuxiliaryPresentation(presentation: 'floatingPin' | 'fullscreenOverlay') {
+    requirePermission('host.ui.auxiliary');
+    if (!options.windowId || options.app.windows[options.windowId]?.presentation !== presentation) {
+      throw uiUnavailable();
     }
   }
 
@@ -1138,4 +1183,12 @@ function templateServiceError(reason: unknown) {
     }
   }
   return new RpcDispatchError('NATIVE_SERVICE_REQUEST_FAILED', 'Template service request failed');
+}
+function uiUnavailable() {
+  return new RpcDispatchError('HOST_UI_UNAVAILABLE', 'Control is unavailable for the current auxiliary window');
+}
+
+function boundedNumber(value: unknown, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw invalidParams('geometry');
+  return value;
 }

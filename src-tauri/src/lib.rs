@@ -615,6 +615,7 @@ pub fn run() {
             plugin::commands::plugin_confirm_plugin_launch,
             plugin::commands::plugin_rollback_plugin_launch,
             plugin::auxiliary_window::plugin_open_auxiliary_window,
+            plugin::auxiliary_window::plugin_auxiliary_control,
             plugin::auxiliary_window::plugin_get_auxiliary_activation,
             plugin::auxiliary_window::plugin_ack_auxiliary_activation,
             plugin::http_service::plugin_connect_native_service,
@@ -656,6 +657,25 @@ pub fn run() {
             network::commands::check_ports,
             network::commands::resolve_dns
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AT Tool");
+        .build(tauri::generate_context!())
+        .expect("error while building AT Tool")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if let Some(runtime) =
+                    app.try_state::<plugin::auxiliary_window::AuxiliaryWindowRuntime>()
+                {
+                    if !runtime.shutdown.is_complete() {
+                        api.prevent_exit();
+                        if runtime.shutdown.begin() {
+                            let runtime = runtime.inner().clone();
+                            let app = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                runtime.close_all(&app);
+                                app.exit(code.unwrap_or(0));
+                            });
+                        }
+                    }
+                }
+            }
+        });
 }

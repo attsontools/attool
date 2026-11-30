@@ -74,10 +74,24 @@ fn default_native_service_lifecycle() -> String {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuxiliaryWindow {
     pub entry: String,
     pub presentation: String,
+    #[serde(
+        default = "default_instance_policy",
+        deserialize_with = "deserialize_instance_policy"
+    )]
+    pub instance_policy: String,
+}
+
+fn default_instance_policy() -> String {
+    "single".to_string()
+}
+fn deserialize_instance_policy<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_instance_policy))
 }
 
 #[derive(Debug)]
@@ -428,6 +442,9 @@ fn validate_manifest(
                 | "host.clipboard.write"
                 | "host.external.open"
                 | "host.video.extract"
+                | "host.ui.shortcuts"
+                | "host.image.process"
+                | "host.image.capture"
         )
     }) {
         return Err(PackageError::new(
@@ -477,8 +494,10 @@ fn validate_manifest(
                 || !manifest.files.contains_key(&window.entry)
                 || !matches!(
                     window.presentation.as_str(),
-                    "bottomPanel" | "centeredDialog"
+                    "bottomPanel" | "centeredDialog" | "fullscreenOverlay" | "floatingPin"
                 )
+                || !matches!(window.instance_policy.as_str(), "single" | "multiple")
+                || (window.instance_policy == "multiple" && window.presentation != "floatingPin")
         })
     {
         return Err(PackageError::new(
@@ -506,6 +525,9 @@ fn validate_manifest(
             || permission == "host.template.project"
             || permission == "host.clipboard.history"
             || permission == "host.video.extract"
+            || permission == "host.ui.shortcuts"
+            || permission == "host.image.process"
+            || permission == "host.image.capture"
     });
     if (host_min.major == 2) != manifest.native_service.is_some()
         || (requests_native_service && manifest.native_service.is_none())
@@ -524,6 +546,40 @@ fn validate_manifest(
         return Err(PackageError::new(
             "PLUGIN_NATIVE_SERVICE_REQUIRED",
             "Background native services require a Native Service Host permission",
+        ));
+    }
+    if manifest.permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "host.ui.shortcuts" | "host.image.capture"
+        )
+    }) && !manifest
+        .native_service
+        .as_ref()
+        .is_some_and(|service| service.lifecycle == "background")
+    {
+        return Err(PackageError::new(
+            "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            "Shortcuts and capture require a background Native Service",
+        ));
+    }
+    if manifest
+        .permissions
+        .iter()
+        .any(|permission| permission == "host.image.capture")
+        && (!manifest
+            .permissions
+            .iter()
+            .any(|permission| permission == "host.ui.auxiliary")
+            || !manifest
+                .ui
+                .windows
+                .values()
+                .any(|window| window.presentation == "fullscreenOverlay"))
+    {
+        return Err(PackageError::new(
+            "PLUGIN_UI_WINDOW_INVALID",
+            "Capture requires auxiliary UI and a fullscreen overlay",
         ));
     }
     Ok(())
@@ -1049,8 +1105,95 @@ mod tests {
     }
 
     #[test]
+    fn defaults_omitted_and_null_instance_policy_to_single_like_sdk() {
+        for policy in [
+            serde_json::json!({"entry":"ui/history.html", "presentation":"bottomPanel"}),
+            serde_json::json!({"entry":"ui/history.html", "presentation":"bottomPanel", "instancePolicy":null}),
+        ] {
+            let (_directory, path, key) = clipboard_package(
+                "background",
+                serde_json::json!({"history":policy}),
+                serde_json::json!(["host.ui.auxiliary", "host.clipboard.history"]),
+            );
+            let keys = HashMap::from([("attool-p0-test".into(), key.verifying_key())]);
+            let result = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys);
+            assert!(
+                result.is_ok(),
+                "SDK default policy must be accepted: {result:?}"
+            );
+            assert_eq!(result.unwrap().windows["history"].instance_policy, "single");
+        }
+    }
+
+    #[test]
+    fn accepts_image_sdk_window_and_permission_contract() {
+        let (_directory, path, key) = clipboard_package(
+            "background",
+            serde_json::json!({
+                "capture-overlay": { "entry": "ui/history.html", "presentation": "fullscreenOverlay", "instancePolicy": "single" },
+                "recording-overlay": { "entry": "ui/preview.html", "presentation": "fullscreenOverlay" },
+                "pin": { "entry": "ui/preview.html", "presentation": "floatingPin", "instancePolicy": "multiple" }
+            }),
+            serde_json::json!([
+                "host.ui.auxiliary",
+                "host.ui.shortcuts",
+                "host.image.process",
+                "host.image.capture"
+            ]),
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), key.verifying_key())]);
+        let result = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys);
+        assert!(
+            result.is_ok(),
+            "SDK image contract must be accepted: {result:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_sdk_image_permission_relationships() {
+        for (lifecycle, permissions, windows, code) in [
+            (
+                "onDemand",
+                serde_json::json!(["host.ui.shortcuts"]),
+                serde_json::json!({}),
+                "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            ),
+            (
+                "onDemand",
+                serde_json::json!(["host.image.capture", "host.ui.auxiliary"]),
+                serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay"}}),
+                "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            ),
+            (
+                "background",
+                serde_json::json!(["host.image.capture"]),
+                serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay"}}),
+                "PLUGIN_UI_WINDOW_INVALID",
+            ),
+            (
+                "background",
+                serde_json::json!(["host.image.capture", "host.ui.auxiliary"]),
+                serde_json::json!({"pin": {"entry":"ui/history.html", "presentation":"floatingPin"}}),
+                "PLUGIN_UI_WINDOW_INVALID",
+            ),
+        ] {
+            let (_directory, path, key) = clipboard_package(lifecycle, windows, permissions);
+            let keys = HashMap::from([("attool-p0-test".to_string(), key.verifying_key())]);
+            assert_eq!(
+                inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_auxiliary_window_declarations() {
         for windows in [
+            serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay", "instancePolicy":"multiple"}}),
+            serde_json::json!({"dialog": {"entry":"ui/history.html", "presentation":"centeredDialog", "instancePolicy":"multiple"}}),
+            serde_json::json!({"pin": {"entry":"ui/history.html", "presentation":"floatingPin", "instancePolicy":"pooled"}}),
             serde_json::json!({
                 "History": { "entry": "ui/history.html", "presentation": "bottomPanel" }
             }),

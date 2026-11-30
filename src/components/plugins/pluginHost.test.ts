@@ -439,6 +439,79 @@ describe('plugin host session', () => {
     });
   });
 
+  it('authorizes auxiliary controls by presentation and rejects geometry selectors', async () => {
+    const actions: unknown[] = [];
+    const invokeControl = async (windowId: string | undefined, method: string, params: unknown, permissions = clipboard.permissions) => {
+      const port = new FakePort();
+      const app = { ...clipboard, permissions, windows: {
+        ...clipboard.windows,
+        pin: { entry: 'ui/pin.html', presentation: 'floatingPin' },
+        overlay: { entry: 'ui/overlay.html', presentation: 'fullscreenOverlay' }
+      } } as InstalledPlugin;
+      const session = createPluginHostSession({
+        app, port, windowId, theme: () => 'dark', notify: vi.fn(), saveFile: vi.fn(),
+        resizeAuxiliaryWindow: async (size: unknown) => { actions.push(size); return { resized: true }; },
+        startAuxiliaryDrag: async () => { actions.push('drag'); },
+        setAuxiliaryInputRegion: async (region: unknown) => { actions.push(region); },
+        closeAuxiliaryWindow: async () => { actions.push('close'); }
+      } as Parameters<typeof createPluginHostSession>[0]);
+      const send = (id: string, method: string, params: unknown): HostRpcMessage => ({
+        jsonrpc: '2.0', apiVersion: '2.0', appId: app.appId, id, method, params
+      });
+      port.receive(send('handshake', 'host.handshake', {})); await flush();
+      port.receive(send('control', method, params)); await flush();
+      session.terminate();
+      port.receive(send('stale', method, params)); await flush();
+      expect(port.sent.at(-1)).not.toHaveProperty('id', 'stale');
+      return port.sent.at(-1);
+    };
+    await expect(invokeControl('pin', 'host.ui.resize', { width: 600, height: 400 }))
+      .resolves.toMatchObject({ result: { resized: true } });
+    await expect(invokeControl('pin', 'host.ui.startDrag', {}))
+      .resolves.toMatchObject({ result: { started: true } });
+    await expect(invokeControl('overlay', 'host.ui.setInputRegion', { region: { x: 1, y: 2, width: 30, height: 40 } }))
+      .resolves.toMatchObject({ result: { updated: true } });
+    await expect(invokeControl('overlay', 'host.ui.setInputRegion', { region: null }))
+      .resolves.toMatchObject({ result: { updated: true } });
+    expect(actions).toEqual([{ width: 600, height: 400 }, 'drag', { x: 1, y: 2, width: 30, height: 40 }, null]);
+    for (const [windowId, method, params, permissions] of [
+      [undefined, 'host.ui.resize', { width: 1, height: 1 }],
+      ['history', 'host.ui.startDrag', {}],
+      ['overlay', 'host.ui.resize', { width: 1, height: 1 }],
+      ['pin', 'host.ui.setInputRegion', { region: null }],
+      ['pin', 'host.ui.resize', { width: 1, height: 1, x: 5 }],
+      ['pin', 'host.ui.startDrag', { label: 'main' }],
+      ['pin', 'host.ui.close', { handle: 'main' }],
+      ['pin', 'host.ui.resize', { width: Infinity, height: 1 }],
+      ['pin', 'host.ui.resize', { width: 4097, height: 1 }],
+      ['overlay', 'host.ui.setInputRegion', { region: [{ x: 0, y: 0, width: 1, height: 1 }] }],
+      ['overlay', 'host.ui.setInputRegion', { region: { x: 0, y: 0, width: -1, height: 1 } }],
+      ['pin', 'host.ui.startDrag', {}, []]
+    ] as const) {
+      const result = await invokeControl(windowId, method, params, permissions ? [...permissions] : undefined);
+      expect(result).toHaveProperty('error');
+    }
+    expect(actions).toHaveLength(4);
+  });
+
+  it('preserves bounded main-origin activation payloads exactly', async () => {
+    const delivered: unknown[] = [];
+    const port = new FakePort();
+    createPluginHostSession({ app: clipboard, port, theme: () => 'dark', notify: vi.fn(), saveFile: vi.fn(),
+      openAuxiliaryWindow: async (input) => { delivered.push(input.payload); return { opened: true }; } });
+    const send = (id: string, method: string, params: unknown): HostRpcMessage => ({
+      jsonrpc: '2.0', apiVersion: '2.0', appId: clipboard.appId, id, method, params
+    });
+    port.receive(send('handshake', 'host.handshake', {})); await flush();
+    for (const payload of [{ source: 'main' }, { source: 'main', recordingOptions: { resolution: '1080', frameRate: 30 } }]) {
+      port.receive(send('open', 'host.ui.open', { windowId: 'history', payload })); await flush();
+    }
+    expect(delivered).toEqual([{ source: 'main' }, { source: 'main', recordingOptions: { resolution: '1080', frameRate: 30 } }]);
+    port.receive(send('geometry', 'host.ui.open', { windowId: 'history', width: 500, payload: {} })); await flush();
+    expect(port.sent.at(-1)).toHaveProperty('error');
+    expect(delivered).toHaveLength(2);
+  });
+
   it('rejects unauthorized, unknown, and oversized auxiliary window requests', async () => {
     const openAuxiliaryWindow = vi.fn();
     const invoke = async (app: InstalledPlugin, id: string, params: unknown) => {

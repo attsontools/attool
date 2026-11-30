@@ -1,3 +1,5 @@
+pub(crate) mod auxiliary_platform;
+pub mod auxiliary_policy;
 pub mod auxiliary_window;
 pub mod catalog;
 pub mod commands;

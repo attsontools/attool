@@ -17,7 +17,7 @@ const CATALOG_BASE_URL: &str =
     "https://raw.githubusercontent.com/attsontools/attool/main/catalog/v1";
 const METADATA_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const SIGNATURE_LIMIT_BYTES: usize = 1024;
-const KNOWN_PERMISSIONS: [&str; 14] = [
+const KNOWN_PERMISSIONS: [&str; 17] = [
     "host.theme.read",
     "host.file.save",
     "host.notification.show",
@@ -32,6 +32,9 @@ const KNOWN_PERMISSIONS: [&str; 14] = [
     "host.clipboard.write",
     "host.external.open",
     "host.video.extract",
+    "host.ui.shortcuts",
+    "host.image.process",
+    "host.image.capture",
 ];
 
 #[derive(Debug, Clone)]
@@ -1149,7 +1152,10 @@ fn validate_release(release: &CatalogRelease, sha256_pattern: &Regex) -> Result<
             || permission == "host.download.tasks"
             || permission == "host.template.project"
             || permission == "host.clipboard.history"
-            || permission == "host.video.extract")
+            || permission == "host.video.extract"
+            || permission == "host.ui.shortcuts"
+            || permission == "host.image.process"
+            || permission == "host.image.capture")
             && host_api_major != Some(2)
         {
             return Err(CatalogError::new(
@@ -1558,6 +1564,44 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "CATALOG_PERMISSION_UNKNOWN");
+    }
+
+    #[test]
+    fn image_and_shortcut_package_permissions_require_host_api_two_in_catalog() {
+        for permission in [
+            "host.image.process",
+            "host.image.capture",
+            "host.ui.shortcuts",
+        ] {
+            for major in [1, 2] {
+                let mut catalog: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+                catalog["apps"][0]["channels"]["stable"]["hostApi"] =
+                    serde_json::json!({"min":format!("{major}.0.0"),"max":format!("{major}.x")});
+                catalog["apps"][0]["channels"]["stable"]["permissions"] =
+                    serde_json::json!(["host.ui.auxiliary", permission]);
+                let signature = sign_value(&catalog);
+                let result = CatalogVerifier::from_base64(ROOT_PUBLIC_KEY)
+                    .unwrap()
+                    .verify(
+                        ROOT_JSON,
+                        ROOT_SIGNATURE,
+                        &catalog.to_string(),
+                        &signature,
+                        Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap(),
+                        0,
+                        0,
+                        true,
+                    );
+                if major == 2 {
+                    assert!(
+                        result.is_ok(),
+                        "Host API 2 must accept {permission}: {result:?}"
+                    );
+                } else {
+                    assert_eq!(result.unwrap_err().code, "CATALOG_PERMISSION_UNKNOWN");
+                }
+            }
+        }
     }
 
     #[test]

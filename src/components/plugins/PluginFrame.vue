@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { NButton, NSpin, useMessage } from 'naive-ui';
@@ -13,6 +12,8 @@ import {
   type HostFileSaveRequest,
   type HostTemplateFilePickRequest,
   type HostUiOpenRequest,
+  type HostUiSize,
+  type HostUiInputRegion,
   type PluginHostSession
 } from './pluginHost';
 import { createLatestActivationDispatcher } from './auxiliaryActivation';
@@ -74,13 +75,12 @@ type AuxiliaryActivation = {
 const activationDispatcher = createLatestActivationDispatcher<AuxiliaryActivation>({
   fetchLatest: () => invoke<AuxiliaryActivation | null>(
     'plugin_get_auxiliary_activation',
-    { appId: props.app.appId, windowId: props.windowId }
+    { sessionId: frameResourceSession?.sessionId }
   ),
   deliver: (activation) => session?.notifyActivated(activation.payload),
   acknowledge: async (activation) => {
     await invoke<boolean>('plugin_ack_auxiliary_activation', {
-      appId: props.app.appId,
-      windowId: props.windowId,
+      sessionId: frameResourceSession?.sessionId,
       activationId: activation.activationId
     });
   },
@@ -211,14 +211,6 @@ async function prepareFrame() {
   }
 }
 
-async function openAuxiliaryWindow(input: HostUiOpenRequest) {
-  return invoke('plugin_open_auxiliary_window', {
-    appId: props.app.appId,
-    windowId: input.windowId,
-    payload: input.payload
-  });
-}
-
 async function openExternal(url: string) {
   await invoke('open_external_url', { url });
 }
@@ -234,6 +226,9 @@ function handleLoad() {
   }
   state.value = 'connecting';
   errorMessage.value = '';
+  const controlAuxiliary = (control: unknown) => invoke('plugin_auxiliary_control', {
+    sessionId: resourceSession.sessionId, control
+  });
   const channel = new MessageChannel();
   session = createPluginHostSession({
     app: props.app,
@@ -251,10 +246,14 @@ function handleLoad() {
     copyText: writeText,
     openExternal,
     activateApp: props.activateApp,
-    openAuxiliaryWindow,
-    closeAuxiliaryWindow: props.auxiliary
-      ? () => getCurrentWindow().close()
-      : undefined,
+    openAuxiliaryWindow: (input: HostUiOpenRequest) => invoke('plugin_open_auxiliary_window', {
+      appId: props.app.appId, windowId: input.windowId, payload: input.payload,
+      sessionId: resourceSession.sessionId
+    }),
+    closeAuxiliaryWindow: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'close' }); } : undefined,
+    resizeAuxiliaryWindow: props.auxiliary ? (size: HostUiSize) => controlAuxiliary({ kind: 'resize', ...size }) : undefined,
+    startAuxiliaryDrag: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'startDrag' }); } : undefined,
+    setAuxiliaryInputRegion: props.auxiliary ? async (region: HostUiInputRegion | null) => { await controlAuxiliary({ kind: 'setInputRegion', region }); } : undefined,
     requestNativeService: props.app.nativeService
       ? (method, params) => invoke('plugin_native_service_request', {
           appId: props.app.appId,
@@ -412,7 +411,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="plugin-frame" :class="{ auxiliary }">
+  <section class="plugin-frame" :class="{ auxiliary, overlay: auxiliary && windowId && app.windows[windowId]?.presentation === 'fullscreenOverlay' }">
     <iframe
       v-if="serviceReady && frameUrl"
       ref="frame"
@@ -482,5 +481,13 @@ iframe {
 .error-state strong {
   color: var(--text);
   font-size: var(--fs-md);
+}
+</style>
+
+<style>
+body:has(.plugin-frame.overlay),
+.plugin-frame.overlay,
+.plugin-frame.overlay iframe {
+  background: transparent;
 }
 </style>
