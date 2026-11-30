@@ -1338,6 +1338,7 @@ pub async fn plugin_create_frame_session(
     window: tauri::WebviewWindow,
 ) -> Result<FrameSessionDescriptor, PluginCommandError> {
     let runtime = runtime.inner().clone();
+    let request = auxiliary.begin_frame(&app_id, &window)?;
     let (entry, main_entry) = {
         let store = runtime.store.lock().map_err(|_| {
             PluginCommandError::new("PLUGIN_STORE_LOCK_FAILED", "Plugin store lock failed")
@@ -1361,6 +1362,7 @@ pub async fn plugin_create_frame_session(
     .map_err(join_error)??;
     if let Err(error) = auxiliary.bind_frame(
         &app,
+        &request,
         &created.session_id,
         &app_id,
         window.label(),

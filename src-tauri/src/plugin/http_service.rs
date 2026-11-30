@@ -39,7 +39,7 @@ const RECOVERY_DELAYS: [Duration; 6] = [
 ];
 
 trait NativeServiceEventSink: Send + Sync {
-    fn emit(&self, app_id: &str, service_version: &str, event: Value);
+    fn emit(&self, app_id: &str, service_version: &str, generation: u64, event: Value);
 
     fn emit_status(&self, _status: &NativeServiceStatus) {}
 }
@@ -47,19 +47,19 @@ trait NativeServiceEventSink: Send + Sync {
 struct TauriEventSink(AppHandle);
 
 impl NativeServiceEventSink for TauriEventSink {
-    fn emit(&self, app_id: &str, service_version: &str, event: Value) {
+    fn emit(&self, app_id: &str, service_version: &str, generation: u64, event: Value) {
         let Some(native_services) = self.0.try_state::<NativeServiceRuntime>() else {
             eprintln!("cannot route native service event for {app_id}: runtime is unavailable");
             return;
         };
-        if !native_services.accepts_event(app_id, service_version) {
+        if !native_services.accepts_live_connection(app_id, service_version, generation) {
             return;
         }
         if let Some(runtime) = self
             .0
             .try_state::<super::auxiliary_window::AuxiliaryWindowRuntime>()
         {
-            runtime.route_native_event(&self.0, app_id, event);
+            runtime.route_native_event(&self.0, app_id, service_version, generation, event);
             return;
         }
         if let Err(error) = self.0.emit_to(
@@ -350,7 +350,7 @@ impl NativeServiceRuntime {
                                 &event_service_version,
                                 generation,
                             ) {
-                                event_sink.emit(&event_app_id, &event_service_version, event);
+                                event_sink.emit(&event_app_id, &event_service_version, generation, event);
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -781,13 +781,20 @@ impl NativeServiceRuntime {
             .collect())
     }
 
-    fn accepts_event(&self, app_id: &str, service_version: &str) -> bool {
+    pub(super) fn accepts_live_connection(
+        &self,
+        app_id: &str,
+        service_version: &str,
+        generation: u64,
+    ) -> bool {
         self.clients
             .lock()
             .ok()
             .and_then(|clients| {
                 clients.get(app_id).map(|connected| {
-                    connected.version == service_version && !connected.client.is_disconnected()
+                    connected.version == service_version
+                        && connected.generation == generation
+                        && !connected.client.is_disconnected()
                 })
             })
             .unwrap_or(false)
@@ -1964,7 +1971,7 @@ mod tests {
     struct NoopEventSink;
 
     struct RecordingEventSink {
-        sender: tokio::sync::mpsc::UnboundedSender<(String, serde_json::Value)>,
+        sender: tokio::sync::mpsc::UnboundedSender<(String, String, u64, serde_json::Value)>,
     }
 
     struct RecordingStatusSink {
@@ -1972,17 +1979,42 @@ mod tests {
     }
 
     impl NativeServiceEventSink for NoopEventSink {
-        fn emit(&self, _app_id: &str, _service_version: &str, _event: serde_json::Value) {}
+        fn emit(
+            &self,
+            _app_id: &str,
+            _service_version: &str,
+            _generation: u64,
+            _event: serde_json::Value,
+        ) {
+        }
     }
 
     impl NativeServiceEventSink for RecordingEventSink {
-        fn emit(&self, app_id: &str, _service_version: &str, event: serde_json::Value) {
-            let _ = self.sender.send((app_id.to_string(), event));
+        fn emit(
+            &self,
+            app_id: &str,
+            service_version: &str,
+            generation: u64,
+            event: serde_json::Value,
+        ) {
+            let _ = self.sender.send((
+                app_id.to_string(),
+                service_version.to_string(),
+                generation,
+                event,
+            ));
         }
     }
 
     impl NativeServiceEventSink for RecordingStatusSink {
-        fn emit(&self, _app_id: &str, _service_version: &str, _event: serde_json::Value) {}
+        fn emit(
+            &self,
+            _app_id: &str,
+            _service_version: &str,
+            _generation: u64,
+            _event: serde_json::Value,
+        ) {
+        }
 
         fn emit_status(&self, status: &super::NativeServiceStatus) {
             self.states.lock().unwrap().push(status.state.clone());
@@ -2778,19 +2810,38 @@ mod tests {
         );
 
         runtime.connect("com.attson.http").await.unwrap();
-        assert!(runtime.accepts_event("com.attson.http", "0.1.0-alpha.0"));
-        assert!(!runtime.accepts_event("com.attson.http", "0.2.0"));
+        let current_generation = runtime
+            .clients
+            .lock()
+            .unwrap()
+            .get("com.attson.http")
+            .unwrap()
+            .generation;
+        assert!(runtime.accepts_live_connection(
+            "com.attson.http",
+            "0.1.0-alpha.0",
+            current_generation
+        ));
+        assert!(!runtime.accepts_live_connection("com.attson.http", "0.2.0", current_generation));
+        assert!(!runtime.accepts_live_connection(
+            "com.attson.http",
+            "0.1.0-alpha.0",
+            current_generation + 1
+        ));
         let result = runtime
             .request("com.attson.http", "data.tabs.list", json!({}))
             .await
             .unwrap();
-        let (app_id, event) = event_receiver.recv().await.unwrap();
+        let (app_id, service_version, generation, event) = event_receiver.recv().await.unwrap();
 
         assert_eq!(result, json!([{"id": "tab-1"}]));
         assert_eq!(app_id, "com.attson.http");
+        assert_eq!(service_version, "0.1.0-alpha.0");
+        assert_eq!(generation, current_generation);
         assert_eq!(event["sessionId"], "session-1");
         runtime.disconnect("com.attson.http").await.unwrap();
-        assert!(!runtime.accepts_event("com.attson.http", "0.1.0-alpha.0"));
+        assert!(!runtime.accepts_connection(&app_id, &service_version, generation));
+        assert!(!runtime.accepts_live_connection(&app_id, &service_version, generation));
         server.await.unwrap();
     }
 

@@ -4,6 +4,22 @@ export interface PluginFrameSession {
   url: string;
 }
 
+export async function preparePluginFrameSession(options: {
+  prepare: () => Promise<unknown>;
+  isCurrent: () => boolean;
+  create: () => Promise<PluginFrameSession>;
+  revoke: (session: PluginFrameSession) => Promise<void>;
+}): Promise<PluginFrameSession | null> {
+  await options.prepare();
+  if (!options.isCurrent()) return null;
+  const created = await options.create();
+  if (!options.isCurrent()) {
+    await options.revoke(created);
+    return null;
+  }
+  return created;
+}
+
 export type PluginFrameFailureCategory = 'resource' | 'runtime' | 'preload';
 
 interface FrameMessage {

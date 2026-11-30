@@ -24,6 +24,7 @@ import type {
 } from './appActivation';
 import {
   pluginFrameFailureMessage,
+  preparePluginFrameSession,
   validatePluginFrameFailure,
   type PluginFrameSession
 } from './pluginFrameSession';
@@ -170,7 +171,7 @@ async function prepareFrame() {
           if (payload.appId === props.app.appId) session?.notifyNativeServiceEvent(payload.event);
         }
       );
-      if (disposed) {
+      if (disposed || revision !== reloadRevision.value) {
         unlisten();
         return;
       }
@@ -184,19 +185,26 @@ async function prepareFrame() {
           activationDispatcher.enqueue(payload);
         }
       );
-      if (disposed) {
+      if (disposed || revision !== reloadRevision.value) {
         unlisten();
         return;
       }
       auxiliaryActivationUnlisten = unlisten;
     }
-    if (props.app.nativeService) {
-      await invoke('plugin_connect_native_service', { appId: props.app.appId });
-    }
-    const created = await invoke<PluginFrameSession>('plugin_create_frame_session', {
-      appId: props.app.appId,
-      entry: frameEntry.value
+    const created = await preparePluginFrameSession({
+      prepare: async () => {
+        if (props.app.nativeService) {
+          await invoke('plugin_connect_native_service', { appId: props.app.appId });
+        }
+      },
+      isCurrent: () => !disposed && revision === reloadRevision.value,
+      create: () => invoke<PluginFrameSession>('plugin_create_frame_session', {
+        appId: props.app.appId,
+        entry: frameEntry.value
+      }),
+      revoke: revokeCreatedSession
     });
+    if (!created) return;
     if (disposed || revision !== reloadRevision.value) {
       await revokeCreatedSession(created);
       return;

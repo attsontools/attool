@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -16,13 +16,100 @@ use uuid::Uuid;
 use super::{
     auxiliary_platform,
     auxiliary_policy::{
-        clamp_pin, clamp_rect, layout, window_flags, Rect, ShutdownPolicy, WindowPolicy,
-        WindowRecord,
+        clamp_pin, clamp_rect, layout, window_flags, FrameRequest, Rect, ShutdownPolicy,
+        WindowPolicy, WindowRecord,
     },
     install::PluginStore,
 };
 
 const MAX_ACTIVATION_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Default)]
+struct NativeOpenIngress {
+    apps: Arc<Mutex<HashMap<String, NativeOpenState>>>,
+}
+
+type NativeOpenWork = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+#[derive(Default)]
+struct NativeOpenState {
+    epoch: u64,
+    queued: VecDeque<NativeOpenWork>,
+    draining: bool,
+}
+
+struct NativeOpenToken {
+    app_id: String,
+    epoch: u64,
+    service_version: String,
+    service_generation: u64,
+}
+
+impl NativeOpenIngress {
+    fn enqueue<F: std::future::Future<Output = ()> + Send + 'static>(
+        &self,
+        app_id: &str,
+        service_version: &str,
+        service_generation: u64,
+        work: impl FnOnce(NativeOpenToken) -> F,
+    ) -> Result<(), AuxiliaryWindowError> {
+        let mut apps = self.apps.lock().map_err(|_| state_lock_error())?;
+        let state = apps.entry(app_id.into()).or_default();
+        let token = NativeOpenToken {
+            app_id: app_id.into(),
+            epoch: state.epoch,
+            service_version: service_version.into(),
+            service_generation,
+        };
+        state.queued.push_back(Box::pin(work(token)));
+        if !state.draining {
+            state.draining = true;
+            let ingress = self.clone();
+            let app_id = app_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                while let Some(work) = ingress.next(&app_id) {
+                    work.await;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn next(&self, app_id: &str) -> Option<NativeOpenWork> {
+        let mut apps = self.apps.lock().ok()?;
+        let state = apps.get_mut(app_id)?;
+        let work = state.queued.pop_front();
+        if work.is_none() {
+            state.draining = false;
+        }
+        work
+    }
+
+    fn invalidate(&self, app_id: &str) -> Result<(), AuxiliaryWindowError> {
+        let mut apps = self.apps.lock().map_err(|_| state_lock_error())?;
+        let state = apps.entry(app_id.into()).or_default();
+        state.epoch += 1;
+        state.queued.clear();
+        Ok(())
+    }
+
+    fn invalidate_all(&self) {
+        if let Ok(mut apps) = self.apps.lock() {
+            for state in apps.values_mut() {
+                state.epoch += 1;
+                state.queued.clear();
+            }
+        }
+    }
+
+    fn is_current(&self, token: &NativeOpenToken, service_is_current: bool) -> bool {
+        service_is_current
+            && self.apps.lock().ok().is_some_and(|apps| {
+                apps.get(&token.app_id)
+                    .is_some_and(|state| state.epoch == token.epoch)
+            })
+    }
+}
 
 #[derive(Clone)]
 pub struct AuxiliaryWindowRuntime {
@@ -30,6 +117,7 @@ pub struct AuxiliaryWindowRuntime {
     coordinator: AuxiliaryOpenCoordinator,
     policy: Arc<Mutex<WindowPolicy>>,
     operation: Arc<Mutex<()>>,
+    native_ingress: NativeOpenIngress,
     pub shutdown: Arc<ShutdownPolicy>,
 }
 
@@ -200,18 +288,9 @@ impl AuxiliaryWindowRuntime {
             coordinator: AuxiliaryOpenCoordinator::new(),
             policy: Arc::new(Mutex::new(WindowPolicy::default())),
             operation: Arc::new(Mutex::new(())),
+            native_ingress: NativeOpenIngress::default(),
             shutdown: Arc::new(ShutdownPolicy::default()),
         }
-    }
-
-    pub async fn open(
-        &self,
-        app: &AppHandle,
-        app_id: &str,
-        window_id: &str,
-        payload: Value,
-    ) -> Result<AuxiliaryOpenResult, AuxiliaryWindowError> {
-        self.open_owned(app, app_id, window_id, payload, None).await
     }
 
     async fn open_owned(
@@ -221,6 +300,7 @@ impl AuxiliaryWindowRuntime {
         window_id: &str,
         payload: Value,
         owner: Option<(&str, &str)>,
+        native: Option<&NativeOpenToken>,
     ) -> Result<AuxiliaryOpenResult, AuxiliaryWindowError> {
         if serde_json::to_vec(&payload)
             .map(|bytes| bytes.len() > MAX_ACTIVATION_BYTES)
@@ -234,7 +314,9 @@ impl AuxiliaryWindowRuntime {
         let gate = self.coordinator.acquire(app_id).await?;
         // Serialize publication with application/frame teardown, including native window creation.
         let _operation = self.operation.lock().map_err(|_| state_lock_error())?;
-        if self.shutdown.is_closing() {
+        if self.shutdown.is_closing()
+            || native.is_some_and(|token| !self.native_open_is_current(app, token))
+        {
             return Err(session_error());
         }
         if let Some((session, label)) = owner {
@@ -263,6 +345,9 @@ impl AuxiliaryWindowRuntime {
                 "Installed application is disabled",
             ));
         }
+        if native.is_some_and(|token| token.service_version != plugin.version) {
+            return Err(session_error());
+        }
         if !plugin
             .permissions
             .iter()
@@ -288,14 +373,15 @@ impl AuxiliaryWindowRuntime {
             self.close_label(app, label)?;
         }
         let label = plan.label;
+        let native_window = app.get_webview_window(&label);
+        if native_window.is_none() {
+            self.forget_window(app, &label)?;
+        }
         let instance_id = self
             .policy
             .lock()
             .map_err(|_| state_lock_error())?
-            .windows
-            .get(&label)
-            .map(|record| record.instance_id.clone())
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+            .instance_for_open(&label, native_window.is_some());
         let activation = AuxiliaryActivation {
             activation_id: Uuid::new_v4().to_string(),
             app_id: app_id.to_string(),
@@ -306,11 +392,14 @@ impl AuxiliaryWindowRuntime {
             app_id: app_id.to_string(),
             window_id: label.clone(),
         };
+        if native.is_some_and(|token| !self.native_open_is_current(app, token)) {
+            return Err(session_error());
+        }
         // The gate already serializes opens; publish before showing to cover the first handshake.
         let attempt = self
             .coordinator
             .publish(identity.clone(), activation.clone(), gate)?;
-        let (window, created) = match app.get_webview_window(&label) {
+        let (window, created) = match native_window {
             Some(window) if !plan.created => (window, false),
             Some(_) => {
                 return Err(AuxiliaryWindowError::new(
@@ -328,7 +417,7 @@ impl AuxiliaryWindowRuntime {
                     percent_encoding::NON_ALPHANUMERIC,
                 );
                 let url = format!(
-                    "index.html?pluginAppId={app_id_query}&pluginWindowId={window_id_query}"
+                    "index.html?pluginAppId={app_id_query}&pluginWindowId={window_id_query}&pluginWindowInstance={instance_id}"
                 );
                 let flags = window_flags(&declaration.presentation);
                 let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
@@ -438,6 +527,9 @@ impl AuxiliaryWindowRuntime {
                     }
                 });
             }
+            if native.is_some_and(|token| !self.native_open_is_current(app, token)) {
+                return Err(session_error());
+            }
             window.show().map_err(|_| {
                 AuxiliaryWindowError::new(
                     "HOST_UI_WINDOW_SHOW_FAILED",
@@ -445,6 +537,9 @@ impl AuxiliaryWindowRuntime {
                 )
             })?;
             let _ = window.set_focus();
+            if native.is_some_and(|token| !self.native_open_is_current(app, token)) {
+                return Err(session_error());
+            }
             app.emit_to(&label, "plugin://auxiliary-activation", activation.clone())
                 .map_err(|_| {
                     AuxiliaryWindowError::new(
@@ -469,9 +564,30 @@ impl AuxiliaryWindowRuntime {
         })
     }
 
+    pub fn begin_frame(
+        &self,
+        app_id: &str,
+        window: &WebviewWindow,
+    ) -> Result<FrameRequest, AuxiliaryWindowError> {
+        let url = window.url().map_err(|_| session_error())?;
+        let instance = url
+            .query_pairs()
+            .find(|(key, _)| key == "pluginWindowInstance")
+            .map(|(_, value)| value.into_owned());
+        let _operation = self.operation.lock().map_err(|_| state_lock_error())?;
+        if self.shutdown.is_closing() {
+            return Err(session_error());
+        }
+        self.policy
+            .lock()
+            .map_err(|_| state_lock_error())?
+            .begin_native_frame(app_id, window.label(), instance.as_deref())
+    }
+
     pub fn bind_frame(
         &self,
         app: &AppHandle,
+        request: &FrameRequest,
         session: &str,
         app_id: &str,
         label: &str,
@@ -479,7 +595,7 @@ impl AuxiliaryWindowRuntime {
         main_entry: &str,
     ) -> Result<(), AuxiliaryWindowError> {
         let _operation = self.operation.lock().map_err(|_| state_lock_error())?;
-        if self.shutdown.is_closing() {
+        if self.shutdown.is_closing() || app.get_webview_window(label).is_none() {
             return Err(session_error());
         }
         let current = self
@@ -498,7 +614,7 @@ impl AuxiliaryWindowRuntime {
             .policy
             .lock()
             .map_err(|_| state_lock_error())?
-            .bind(session, app_id, label, entry, main_entry)?;
+            .bind_requested(request, session, app_id, label, entry, main_entry)?;
         for previous in displaced {
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&previous);
@@ -599,6 +715,7 @@ impl AuxiliaryWindowRuntime {
         self.close_app_locked(app, app_id)
     }
     fn close_app_locked(&self, app: &AppHandle, app_id: &str) -> Result<(), AuxiliaryWindowError> {
+        self.native_ingress.invalidate(app_id)?;
         let (labels, sessions) = self
             .policy
             .lock()
@@ -619,6 +736,7 @@ impl AuxiliaryWindowRuntime {
             .operation
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.native_ingress.invalidate_all();
         let apps = self
             .policy
             .lock()
@@ -822,7 +940,27 @@ impl AuxiliaryWindowRuntime {
         }
     }
 
-    pub fn route_native_event(&self, app: &AppHandle, app_id: &str, event: Value) {
+    fn native_open_is_current(&self, app: &AppHandle, token: &NativeOpenToken) -> bool {
+        let service_is_current = app
+            .try_state::<super::http_service::NativeServiceRuntime>()
+            .is_some_and(|runtime| {
+                runtime.accepts_live_connection(
+                    &token.app_id,
+                    &token.service_version,
+                    token.service_generation,
+                )
+            });
+        self.native_ingress.is_current(token, service_is_current)
+    }
+
+    pub fn route_native_event(
+        &self,
+        app: &AppHandle,
+        app_id: &str,
+        service_version: &str,
+        service_generation: u64,
+        event: Value,
+    ) {
         if event.get("type").and_then(Value::as_str) == Some("host.ui.open") {
             let Some(window_id) = event.get("windowId").and_then(Value::as_str) else {
                 return;
@@ -839,14 +977,29 @@ impl AuxiliaryWindowRuntime {
             let app = app.clone();
             let app_id = app_id.to_string();
             let window_id = window_id.to_string();
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) = runtime.open(&app, &app_id, &window_id, payload).await {
-                    eprintln!(
-                        "cannot open auxiliary window [{}]: {}",
-                        error.code, error.message
-                    );
-                }
-            });
+            let queued_app_id = app_id.clone();
+            let enqueued = self.native_ingress.enqueue(
+                &queued_app_id,
+                service_version,
+                service_generation,
+                move |token| async move {
+                    if let Err(error) = runtime
+                        .open_owned(&app, &app_id, &window_id, payload, None, Some(&token))
+                        .await
+                    {
+                        eprintln!(
+                            "cannot open auxiliary window [{}]: {}",
+                            error.code, error.message
+                        );
+                    }
+                },
+            );
+            if let Err(error) = enqueued {
+                eprintln!(
+                    "cannot queue auxiliary open [{}]: {}",
+                    error.code, error.message
+                );
+            }
             return;
         }
         let envelope = json!({"appId":app_id,"event":event});
@@ -981,6 +1134,7 @@ pub async fn plugin_open_auxiliary_window(
             &window_id,
             payload,
             Some((&session_id, window.label())),
+            None,
         )
         .await
 }
@@ -1047,6 +1201,152 @@ mod tests {
     use futures_util::poll;
     use std::task::Poll;
     use tokio::time::{timeout, Duration};
+
+    #[tokio::test]
+    async fn native_ingress_cleanup_discards_queued_work_and_allows_new_generation() {
+        for shutdown in [false, true] {
+            let ingress = super::NativeOpenIngress::default();
+            let (started, first_started) = tokio::sync::oneshot::channel();
+            let (resume, first_resume) = tokio::sync::oneshot::channel();
+            ingress
+                .enqueue("app", "1", 1, move |_| async move {
+                    let _ = started.send(());
+                    let _ = first_resume.await;
+                })
+                .unwrap();
+            first_started.await.unwrap();
+            let (queued_started, queued) = tokio::sync::oneshot::channel();
+            ingress
+                .enqueue("app", "1", 1, move |_| async move {
+                    let _ = queued_started.send(());
+                })
+                .unwrap();
+            let (other_done, other) = tokio::sync::oneshot::channel();
+            ingress
+                .enqueue("other", "1", 1, move |_| async move {
+                    let _ = other_done.send(());
+                })
+                .unwrap();
+            timeout(Duration::from_secs(1), other)
+                .await
+                .unwrap()
+                .unwrap();
+            if shutdown {
+                ingress.invalidate_all();
+            } else {
+                ingress.invalidate("app").unwrap();
+            }
+            let cancelled = timeout(Duration::from_millis(100), queued).await;
+            resume.send(()).unwrap();
+            assert!(
+                matches!(cancelled, Ok(Err(_))),
+                "cleanup must discard work before its executor runs"
+            );
+
+            let (fresh_done, fresh) = tokio::sync::oneshot::channel();
+            let fresh_ingress = ingress.clone();
+            ingress
+                .enqueue("app", "1", 2, move |token| async move {
+                    let _ = fresh_done.send(fresh_ingress.is_current(&token, true));
+                })
+                .unwrap();
+            assert!(timeout(Duration::from_secs(1), fresh)
+                .await
+                .unwrap()
+                .unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn native_ingress_keeps_receipt_order_when_first_open_is_delayed() {
+        let ingress = super::NativeOpenIngress::default();
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (started, first_started) = tokio::sync::oneshot::channel();
+        let (resume, first_resume) = tokio::sync::oneshot::channel();
+        let first_observed = observed.clone();
+        ingress
+            .enqueue("app", "1", 1, move |_| async move {
+                started.send(()).unwrap();
+                first_resume.await.unwrap();
+                first_observed.lock().unwrap().push("first");
+            })
+            .unwrap();
+        first_started.await.unwrap();
+        let (second_done, mut second_completed) = tokio::sync::oneshot::channel();
+        let second_observed = observed.clone();
+        ingress
+            .enqueue("app", "1", 1, move |_| async move {
+                second_observed.lock().unwrap().push("second");
+                second_done.send(()).unwrap();
+            })
+            .unwrap();
+        let overtook = timeout(Duration::from_millis(50), &mut second_completed)
+            .await
+            .is_ok();
+        resume.send(()).unwrap();
+        if !overtook {
+            second_completed.await.unwrap();
+        }
+        assert!(
+            !overtook,
+            "the second event must wait even when its worker could run first"
+        );
+        assert_eq!(*observed.lock().unwrap(), ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn native_ingress_rejects_inflight_work_after_application_replacement() {
+        let ingress = super::NativeOpenIngress::default();
+        let (started, first_started) = tokio::sync::oneshot::channel();
+        let (resume, first_resume) = tokio::sync::oneshot::channel();
+        let (finished, publication) = tokio::sync::oneshot::channel();
+        let pending_ingress = ingress.clone();
+        ingress
+            .enqueue("app", "1", 1, move |token| async move {
+                started.send(()).unwrap();
+                first_resume.await.unwrap();
+                finished
+                    .send(pending_ingress.is_current(&token, true))
+                    .unwrap();
+            })
+            .unwrap();
+        first_started.await.unwrap();
+        ingress.invalidate("app").unwrap();
+        resume.send(()).unwrap();
+        assert!(
+            !publication.await.unwrap(),
+            "the old payload must not publish into the replacement package"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_ingress_rejects_a_replaced_service_generation() {
+        let ingress = super::NativeOpenIngress::default();
+        let service_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let (started, first_started) = tokio::sync::oneshot::channel();
+        let (resume, first_resume) = tokio::sync::oneshot::channel();
+        let (finished, publication) = tokio::sync::oneshot::channel();
+        let pending_ingress = ingress.clone();
+        let current_generation = service_generation.clone();
+        ingress
+            .enqueue("app", "1", 1, move |token| async move {
+                started.send(()).unwrap();
+                first_resume.await.unwrap();
+                let same_service = token.service_generation
+                    == current_generation.load(std::sync::atomic::Ordering::SeqCst);
+                finished
+                    .send(pending_ingress.is_current(&token, same_service))
+                    .unwrap();
+            })
+            .unwrap();
+        first_started.await.unwrap();
+        service_generation.store(2, std::sync::atomic::Ordering::SeqCst);
+        resume.send(()).unwrap();
+        assert!(
+            !publication.await.unwrap(),
+            "a same-version service reconnect must invalidate old events"
+        );
+    }
 
     fn activation(app_id: &str, window_id: &str, activation_id: &str) -> AuxiliaryActivation {
         AuxiliaryActivation {

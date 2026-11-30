@@ -26,10 +26,18 @@ pub struct FrameBinding {
     pub app_id: String,
     pub label: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameRequest {
+    request_id: String,
+    app_id: String,
+    label: String,
+    instance_id: Option<String>,
+}
 #[derive(Default)]
 pub struct WindowPolicy {
     pub windows: BTreeMap<String, WindowRecord>,
     pub sessions: HashMap<String, FrameBinding>,
+    frame_requests: HashMap<String, FrameRequest>,
 }
 pub struct OpenPlan {
     pub label: String,
@@ -38,6 +46,66 @@ pub struct OpenPlan {
 }
 
 impl WindowPolicy {
+    pub fn begin_native_frame(
+        &mut self,
+        app_id: &str,
+        label: &str,
+        native_instance: Option<&str>,
+    ) -> Result<FrameRequest, AuxiliaryWindowError> {
+        if label != "main"
+            && !self.windows.get(label).is_some_and(|record| {
+                record.app_id == app_id && Some(record.instance_id.as_str()) == native_instance
+            })
+        {
+            return Err(denied());
+        }
+        Ok(self.begin_frame(app_id, label))
+    }
+    fn begin_frame(&mut self, app_id: &str, label: &str) -> FrameRequest {
+        let request = FrameRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            app_id: app_id.into(),
+            label: label.into(),
+            instance_id: self
+                .windows
+                .get(label)
+                .map(|record| record.instance_id.clone()),
+        };
+        self.frame_requests.insert(label.into(), request.clone());
+        request
+    }
+
+    pub fn bind_requested(
+        &mut self,
+        request: &FrameRequest,
+        session: &str,
+        app_id: &str,
+        label: &str,
+        entry: &str,
+        main_entry: &str,
+    ) -> Result<Vec<String>, AuxiliaryWindowError> {
+        if request.app_id != app_id
+            || request.label != label
+            || self.frame_requests.get(label) != Some(request)
+            || request.instance_id
+                != self
+                    .windows
+                    .get(label)
+                    .map(|record| record.instance_id.clone())
+        {
+            return Err(denied());
+        }
+        let displaced = self.bind(session, app_id, label, entry, main_entry)?;
+        self.frame_requests.remove(label);
+        Ok(displaced)
+    }
+    pub fn instance_for_open(&self, label: &str, native_exists: bool) -> String {
+        self.windows
+            .get(label)
+            .filter(|_| native_exists)
+            .map(|record| record.instance_id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    }
     pub fn plan_open(
         &self,
         app_id: &str,
@@ -151,6 +219,8 @@ impl WindowPolicy {
         }
     }
     pub fn revoke_app(&mut self, app_id: &str) -> (Vec<String>, Vec<String>) {
+        self.frame_requests
+            .retain(|_, request| request.app_id != app_id);
         let labels = self
             .windows
             .iter()
@@ -183,6 +253,7 @@ impl WindowPolicy {
             return None;
         }
         self.windows.remove(label);
+        self.frame_requests.remove(label);
         let sessions = self
             .sessions
             .iter()
@@ -334,6 +405,148 @@ mod tests {
             bounds: bounds(),
             scale: 2.0,
         }
+    }
+    #[tokio::test]
+    async fn late_frame_request_cannot_displace_the_current_application() {
+        let policy = std::sync::Arc::new(std::sync::Mutex::new(WindowPolicy::default()));
+        let slow_a = policy.lock().unwrap().begin_frame("com.example.a", "main");
+        let (finish_a, ready_a) = tokio::sync::oneshot::channel();
+        let pending_policy = policy.clone();
+        let pending_a = tokio::spawn(async move {
+            ready_a.await.unwrap();
+            pending_policy.lock().unwrap().bind_requested(
+                &slow_a,
+                "a",
+                "com.example.a",
+                "main",
+                "ui/main.html",
+                "ui/main.html",
+            )
+        });
+        let fast_b = policy.lock().unwrap().begin_frame("com.example.b", "main");
+        policy
+            .lock()
+            .unwrap()
+            .bind_requested(
+                &fast_b,
+                "b",
+                "com.example.b",
+                "main",
+                "ui/main.html",
+                "ui/main.html",
+            )
+            .unwrap();
+        finish_a.send(()).unwrap();
+        let late = pending_a.await.unwrap();
+        assert!(late.is_err(), "A finishing after B must not revoke B");
+        let policy = policy.lock().unwrap();
+        assert_eq!(
+            policy.authorize("b", "main").unwrap().app_id,
+            "com.example.b"
+        );
+        assert!(policy.authorize("a", "main").is_err());
+    }
+    #[test]
+    fn delayed_native_caller_cannot_capture_its_replacements_frame_generation() {
+        let mut policy = WindowPolicy::default();
+        let old_instance = record("floatingPin", None).instance_id;
+        let current = record("floatingPin", None);
+        let current_instance = current.instance_id.clone();
+        policy.windows.insert("pin".into(), current);
+        assert!(policy
+            .begin_native_frame("com.example.app", "pin", Some(&old_instance))
+            .is_err());
+        assert!(policy
+            .begin_native_frame("com.example.app", "pin", None)
+            .is_err());
+        assert!(policy
+            .begin_native_frame("com.example.app", "pin", Some(&current_instance))
+            .is_ok());
+        assert!(policy
+            .begin_native_frame("com.example.app", "main", None)
+            .is_ok());
+    }
+    #[test]
+    fn frame_request_cannot_bind_to_a_recreated_native_window() {
+        let mut policy = WindowPolicy::default();
+        policy
+            .windows
+            .insert("pin".into(), record("floatingPin", None));
+        let old = policy.begin_frame("com.example.app", "pin");
+        policy
+            .windows
+            .insert("pin".into(), record("floatingPin", None));
+        assert!(policy
+            .bind_requested(
+                &old,
+                "stale",
+                "com.example.app",
+                "pin",
+                "ui/window.html",
+                "ui/main.html"
+            )
+            .is_err());
+        assert!(policy.sessions.is_empty());
+    }
+    #[test]
+    fn application_cleanup_invalidates_inflight_main_frame_requests() {
+        let mut policy = WindowPolicy::default();
+        let pending = policy.begin_frame("com.example.app", "main");
+        policy.revoke_app("com.example.app");
+        assert!(policy
+            .bind_requested(
+                &pending,
+                "stale",
+                "com.example.app",
+                "main",
+                "ui/main.html",
+                "ui/main.html"
+            )
+            .is_err());
+    }
+    #[test]
+    fn missing_native_window_gets_a_fresh_generation_before_delayed_destroy() {
+        let mut policy = WindowPolicy::default();
+        let old = record("floatingPin", None);
+        let old_instance = old.instance_id.clone();
+        policy.windows.insert("pin".into(), old.clone());
+        policy
+            .bind(
+                "old-session",
+                "com.example.app",
+                "pin",
+                "ui/window.html",
+                "ui/main.html",
+            )
+            .unwrap();
+
+        let replacement_instance = policy.instance_for_open("pin", false);
+        assert_eq!(policy.remove_window("pin", None).unwrap(), ["old-session"]);
+        policy.windows.insert(
+            "pin".into(),
+            WindowRecord {
+                instance_id: replacement_instance.clone(),
+                ..old
+            },
+        );
+        policy
+            .bind(
+                "current-session",
+                "com.example.app",
+                "pin",
+                "ui/window.html",
+                "ui/main.html",
+            )
+            .unwrap();
+
+        assert!(
+            policy.remove_window("pin", Some(&old_instance)).is_none(),
+            "delayed predecessor destruction must leave the replacement intact"
+        );
+        assert_ne!(replacement_instance, old_instance);
+        assert!(policy.authorize("current-session", "pin").is_ok());
+        assert!(policy.authorize("old-session", "pin").is_err());
+        assert_eq!(policy.instance_for_open("pin", true), replacement_instance);
     }
     #[test]
     fn shutdown_starts_once_and_denies_new_work_until_and_after_completion() {
