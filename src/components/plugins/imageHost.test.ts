@@ -134,8 +134,10 @@ it.skipIf(!process.env.ATIMAGE_CONTRACT_ROOT)('serves annotation, capture, recor
   const { createResourceSlot, prepareCaptureEntry, createCompletionInbox } = await import(/* @vite-ignore */ `${root}/src/frontend/uiLifecycle.ts`);
   const image = { resourceId: 'image-1', mime: 'image/png', byteLength: 4, width: 2, height: 2 };
   const video = { resourceId: 'video-1', mime: 'video/mp4', byteLength: 10, width: 2, height: 2 };
+  const imageFrame = { resourceId: 'image-1', mime: 'image/png', byteLength: 4 };
+  const videoFrame = { resourceId: 'video-1', mime: 'video/mp4', byteLength: 10 };
   const url = (id: string) => `http://127.0.0.1:1234/frame/app/__host_resources/${id}`;
-  const { call, native, session, port } = await setup({ windowId: 'pin', frameOrigin: 'http://127.0.0.1:1234', resolveResource: async id => ({ ...(id === image.resourceId ? image : video), url: url(id) }) });
+  const { call, native, session, port } = await setup({ windowId: 'pin', frameOrigin: 'http://127.0.0.1:1234', resolveResource: async id => ({ ...(id === image.resourceId ? imageFrame : videoFrame), url: url(id) }) });
   const notifications = new Map<string, (value: unknown) => void>();
   port.onpost = message => { if ('method' in message && !('id' in message)) notifications.get(message.method)?.(message.params); };
   const host = createPluginHost(async () => ({
@@ -167,7 +169,7 @@ it.skipIf(!process.env.ATIMAGE_CONTRACT_ROOT)('serves annotation, capture, recor
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(createCompletionInbox().accept(delivered.find(event => event.type === 'image.recording.completed'))).toMatchObject({ resourceId: 'video-1', resourceUrl: url('video-1'), extension: 'mp4', size: 10 });
   const pin = delivered.find(event => event.type === 'image.pin.activated');
-  expect(pin).toMatchObject({ ...image, resourceUrl: url('image-1') });
+  expect(pin).toEqual({ type: 'image.pin.activated', ...imageFrame, resourceUrl: url('image-1') });
   expect(slot.replace(pin)).toBe(true);
   await host.dispose();
 });
@@ -239,23 +241,36 @@ it('maps Native Service transport failures to fixed Image error codes', async ()
   }
 });
 
-it('resolves completion and pin resources in each destination session and enforces video completions', async () => {
+it('resolves native descriptors without dimensions in each destination and enforces event media types', async () => {
   const video = { resourceId: 'video-1', mime: 'video/mp4', byteLength: 10, width: 2, height: 2 };
-  const image = { resourceId: 'image-1', mime: 'image/png', byteLength: 4, width: 2, height: 2 };
+  const image = { resourceId: 'image-1', mime: 'image/png', byteLength: 4 };
+  const videoFrame = { resourceId: 'video-1', mime: 'video/mp4', byteLength: 10 };
   for (const portNumber of [1234, 5678]) {
     const origin = `http://127.0.0.1:${portNumber}`;
     const url = (id: string) => `${origin}/frame/app/__host_resources/${id}`;
-    const { session, port } = await setup({ windowId: 'pin', frameOrigin: origin, resolveResource: async id => ({ ...(id === video.resourceId ? video : image), url: url(id) }) });
+    const { session, port } = await setup({ windowId: 'pin', frameOrigin: origin, resolveResource: async id => ({ ...(id === video.resourceId ? videoFrame : image), url: url(id) }) });
     session.notifyNativeServiceEvent({ type: 'image.recording.completed', ...video });
     session.notifyActivated({ resourceId: image.resourceId });
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(port.sent).toContainEqual({ jsonrpc: '2.0', apiVersion: '2.0', appId: app.appId, method: 'host.image.event', params: { type: 'image.recording.completed', ...video, resourceUrl: url('video-1') } });
     expect(port.sent).toContainEqual({ jsonrpc: '2.0', apiVersion: '2.0', appId: app.appId, method: 'host.ui.activated', params: { windowId: 'pin', payload: { ...image, resourceUrl: url('image-1') } } });
     const count = port.sent.length;
-    session.notifyNativeServiceEvent({ type: 'image.recording.completed', ...image });
+    session.notifyNativeServiceEvent({ type: 'image.recording.completed', ...image, width: 2, height: 2 });
+    session.notifyActivated({ resourceId: video.resourceId });
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(port.sent).toHaveLength(count);
   }
+});
+
+it('suppresses a released pin while a destination descriptor without dimensions is pending', async () => {
+  let finish!: (value: unknown) => void;
+  const { session, port } = await setup({ windowId: 'pin', frameOrigin: 'http://127.0.0.1:1234', releaseResource: async () => {}, resolveResource: () => new Promise(resolve => { finish = resolve; }) });
+  session.notifyActivated({ resourceId: 'image-1' });
+  session.notifyNativeServiceEvent({ type: 'image.resource.release', resourceId: 'image-1' });
+  finish({ resourceId: 'image-1', mime: 'image/png', byteLength: 4, url: 'http://127.0.0.1:1234/frame/app/__host_resources/image-1' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(port.sent.filter(value => 'method' in value && value.method === 'host.ui.activated')).toHaveLength(0);
+  expect(port.sent.at(-1)).toMatchObject({ method: 'host.image.event', params: { type: 'image.resource.release', resourceId: 'image-1' } });
 });
 
 it('revokes a released resource before forwarding and suppresses late completions, pin activations and resolves', async () => {

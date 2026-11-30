@@ -836,8 +836,9 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     try {
       const input = exactRecord(payload, ['resourceId'], 'payload');
       const frame = await resolveImageResource(requiredString(input.resourceId, 'resourceId', 128)) as Record<string, unknown>;
-      const { resourceId, mime, byteLength, width, height } = frame;
-      const resource = await publicImageResult('image.blob.finish', { resourceId, mime, byteLength, width, height }, async () => frame);
+      if (typeof frame.mime !== 'string' || !frame.mime.startsWith('image/')) return;
+      const { resourceId, url, ...metadata } = frame;
+      const resource = { resourceId, ...metadata, resourceUrl: url };
       if (revision !== pinActivationRevision || releasedImageResources.has(String(resourceId))) return;
       post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.ui.activated', params: { windowId: 'pin', payload: resource } });
     } catch { /* Pin activations require a live image in this frame. */ }
