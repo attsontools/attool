@@ -17,8 +17,7 @@ use uuid::Uuid;
 use super::{
     commands::PluginCommandError,
     frame_resource::{
-        invalid_resource, now_ms, same_file, PublicFrameResource, VerifiedResource,
-        RESOURCE_NAMESPACE,
+        invalid_resource, now_ms, PublicFrameResource, VerifiedResource, RESOURCE_NAMESPACE,
     },
     install::PluginAsset,
 };
@@ -426,15 +425,15 @@ fn serve_request(
     Ok(())
 }
 
-fn resource_is_current(resource: &VerifiedResource) -> bool {
-    (resource.valid)()
+fn resource_is_current(resource: &VerifiedResource, revoked: &AtomicBool) -> bool {
+    let current = !revoked.load(Ordering::Acquire)
+        && (resource.valid)()
         && now_ms() <= resource.descriptor.expires_at_ms
-        && std::fs::metadata(&resource.descriptor.path)
-            .ok()
-            .zip(resource.file.metadata().ok())
-            .is_some_and(|(path, file)| {
-                path.len() == resource.descriptor.byte_length && same_file(&path, &file)
-            })
+        && resource.binding_is_current();
+    if !current {
+        revoked.store(true, Ordering::Release);
+    }
+    current && !revoked.load(Ordering::Acquire)
 }
 
 fn serve_resource(
@@ -452,11 +451,7 @@ fn serve_resource(
         return write_resource_error(stream, request, 404, "Not Found", "HOST_RESOURCE_NOT_FOUND");
     };
     let mut resource = match stored.resource.lock() {
-        Ok(resource)
-            if !stored.revoked.load(Ordering::Acquire) && resource_is_current(&resource) =>
-        {
-            resource
-        }
+        Ok(resource) if resource_is_current(&resource, &stored.revoked) => resource,
         _ => return write_resource_error(stream, request, 410, "Gone", "HOST_RESOURCE_REVOKED"),
     };
     let length = resource.descriptor.byte_length;
@@ -504,13 +499,13 @@ fn serve_resource(
     let mut remaining = end - start + 1;
     let mut buffer = [0u8; 64 * 1024];
     while remaining > 0 {
-        if stored.revoked.load(Ordering::Acquire) || !resource_is_current(&resource) {
+        if !resource_is_current(&resource, &stored.revoked) {
             break;
         }
         let count = resource
             .file
             .read(&mut buffer[..remaining.min(64 * 1024) as usize])?;
-        if count == 0 {
+        if count == 0 || !resource_is_current(&resource, &stored.revoked) {
             break;
         }
         stream.write_all(&buffer[..count])?;
@@ -1264,6 +1259,111 @@ mod tests {
         assert!(runtime
             .release_resource(&session.session_id, "another.app", "1.0.0", "video-1")
             .is_err());
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn moving_resources_outside_and_symlinking_back_permanently_revokes_urls() {
+        for directory in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let media = root.path().join("media");
+            std::fs::create_dir(&media).unwrap();
+            std::fs::write(media.join("video"), b"0123456789").unwrap();
+            let runtime = FrameSessionRuntime::default();
+            let session = runtime
+                .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+                .unwrap();
+            let resource = register_video(&runtime, &session.session_id, &media, Arc::new(|| true));
+            let original = if directory {
+                media.clone()
+            } else {
+                media.join("video")
+            };
+            let moved = outside.path().join("moved");
+            std::fs::rename(&original, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &original).unwrap();
+            assert!(
+                response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                    .starts_with("HTTP/1.1 410 Gone\r\n"),
+                "outside binding must never serve"
+            );
+            std::fs::remove_file(&original).unwrap();
+            std::fs::rename(&moved, &original).unwrap();
+            assert!(
+                response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                    .starts_with("HTTP/1.1 410 Gone\r\n"),
+                "restoring the binding cannot revive a URL"
+            );
+            runtime.revoke(&session.session_id);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn binding_changes_after_read_discard_buffered_bytes_and_permanently_revoke() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = root.path().join("video");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let cursor = Arc::new(std::sync::Mutex::new(None::<std::fs::File>));
+        let observed = cursor.clone();
+        let moved = outside.path().join("moved");
+        let original = path.clone();
+        let validity = Arc::new(move || {
+            let mut cursor = observed.lock().unwrap();
+            if cursor
+                .as_mut()
+                .is_some_and(|file| std::io::Seek::stream_position(file).unwrap() > 0)
+                && !moved.exists()
+            {
+                std::fs::rename(&original, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &original).unwrap();
+            }
+            true
+        });
+        let descriptor = serde_json::from_value::<
+            super::super::frame_resource::PrivateResourceDescriptor,
+        >(serde_json::json!({
+            "resourceId":"video-1", "path":path, "mime":"video/mp4", "byteLength":10,
+            "generation":"service-1", "expiresAtMs":u64::MAX
+        }))
+        .unwrap();
+        let verified = descriptor
+            .verify(root.path(), "video-1", 0, validity)
+            .unwrap();
+        *cursor.lock().unwrap() = Some(verified.file.try_clone().unwrap());
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let resource = runtime
+            .register_resource(&session.session_id, "com.attson.image", "1.0.0", verified)
+            .unwrap();
+        let url = url::Url::parse(&resource.url).unwrap();
+        let mut socket = TcpStream::connect(url.socket_addrs(|| None).unwrap()[0]).unwrap();
+        write!(
+            socket,
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            url.path(),
+            url.host_str().unwrap(),
+            url.port().unwrap()
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(
+            response.ends_with("\r\n\r\n"),
+            "changed bindings must discard bytes before writing them"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(outside.path().join("moved"), &path).unwrap();
+        assert!(
+            response_text(&request(&resource.url, "GET", &route(&resource.url), &[]))
+                .starts_with("HTTP/1.1 410 Gone\r\n")
+        );
         runtime.revoke(&session.session_id);
     }
 

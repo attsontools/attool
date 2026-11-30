@@ -38,7 +38,7 @@ struct SyncEvent {
     kind: String,
     entries: Vec<ShortcutEntry>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ShortcutEntry {
     id: String,
@@ -109,8 +109,13 @@ pub(super) struct ServiceIdentity {
     pub version: String,
     pub generation: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CallbackIdentity {
+    service: ServiceIdentity,
+    revision: u64,
+}
 trait ShortcutBackend {
-    fn register(&mut self, shortcut: Shortcut) -> Result<(), ()>;
+    fn register(&mut self, shortcut: Shortcut, callback: &CallbackIdentity) -> Result<(), ()>;
     fn unregister(&mut self, shortcut: Shortcut) -> Result<(), ()>;
     fn is_registered(&self, shortcut: Shortcut) -> bool;
 }
@@ -118,12 +123,22 @@ trait ShortcutBackend {
 struct ShortcutRegistry {
     apps: HashMap<String, Registration>,
     revoked_generations: HashMap<String, u64>,
+    next_revision: u64,
 }
 struct Registration {
     identity: ServiceIdentity,
+    revision: u64,
     targets: Vec<Target>,
     owned: BTreeMap<u32, Shortcut>,
     active: bool,
+}
+impl Registration {
+    fn callback(&self) -> CallbackIdentity {
+        CallbackIdentity {
+            service: self.identity.clone(),
+            revision: self.revision,
+        }
+    }
 }
 impl ShortcutRegistry {
     fn sync(
@@ -150,6 +165,7 @@ impl ShortcutRegistry {
             .remove(&identity.app_id)
             .unwrap_or_else(|| Registration {
                 identity: identity.clone(),
+                revision: 0,
                 targets: vec![],
                 owned: BTreeMap::new(),
                 active: true,
@@ -159,11 +175,32 @@ impl ShortcutRegistry {
             self.clear_owned(&identity.app_id, backend, false)?;
             previous = Registration {
                 identity: identity.clone(),
+                revision: 0,
                 targets: vec![],
                 owned: BTreeMap::new(),
                 active: true,
             };
         }
+        if previous.identity == identity
+            && previous.active
+            && previous
+                .targets
+                .iter()
+                .map(|t| &t.entry)
+                .eq(targets.iter().map(|t| &t.entry))
+        {
+            self.apps.insert(identity.app_id, previous);
+            return Ok(());
+        }
+        let Some(revision) = self.next_revision.checked_add(1) else {
+            self.apps.insert(identity.app_id, previous);
+            return Err(invalid());
+        };
+        self.next_revision = revision;
+        let callback = CallbackIdentity {
+            service: identity.clone(),
+            revision,
+        };
         let desired: BTreeMap<u32, Shortcut> = targets
             .iter()
             .map(|t| (t.shortcut.id(), t.shortcut))
@@ -176,34 +213,40 @@ impl ShortcutRegistry {
                 if previous.owned.contains_key(key) {
                     continue;
                 }
-                if backend.is_registered(*shortcut) || backend.register(*shortcut).is_err() {
+                if backend.is_registered(*shortcut)
+                    || backend.register(*shortcut, &callback).is_err()
+                {
                     return Err(());
                 }
                 added.push(*shortcut);
                 installed.insert(*key, *shortcut);
             }
             for (key, shortcut) in &previous.owned {
-                if desired.contains_key(key) {
-                    continue;
-                }
                 backend.unregister(*shortcut)?;
                 removed.push(*shortcut);
                 installed.remove(key);
+            }
+            for (key, shortcut) in &desired {
+                if previous.owned.contains_key(key) {
+                    backend.register(*shortcut, &callback)?;
+                    added.push(*shortcut);
+                    installed.insert(*key, *shortcut);
+                }
             }
             Ok(())
         })();
         if result.is_err() {
             let mut rollback_failed = false;
-            for shortcut in removed {
-                if backend.register(shortcut).is_ok() {
-                    installed.insert(shortcut.id(), shortcut);
+            for shortcut in added {
+                if backend.unregister(shortcut).is_ok() {
+                    installed.remove(&shortcut.id());
                 } else {
                     rollback_failed = true;
                 }
             }
-            for shortcut in added {
-                if backend.unregister(shortcut).is_ok() {
-                    installed.remove(&shortcut.id());
+            for shortcut in removed {
+                if backend.register(shortcut, &previous.callback()).is_ok() {
+                    installed.insert(shortcut.id(), shortcut);
                 } else {
                     rollback_failed = true;
                 }
@@ -224,12 +267,27 @@ impl ShortcutRegistry {
             identity.app_id.clone(),
             Registration {
                 identity,
+                revision,
                 targets,
                 owned: desired,
                 active: true,
             },
         );
         Ok(())
+    }
+    fn clear_callback(
+        &mut self,
+        callback: &CallbackIdentity,
+        backend: &mut impl ShortcutBackend,
+    ) -> Result<bool, ShortcutError> {
+        if !self
+            .apps
+            .get(&callback.service.app_id)
+            .is_some_and(|r| r.callback() == *callback)
+        {
+            return Ok(false);
+        }
+        self.clear_identity(&callback.service, backend)
     }
     fn clear_identity(
         &mut self,
@@ -279,6 +337,17 @@ impl ShortcutRegistry {
                 message: "Shortcut cleanup failed; registration is unavailable".into(),
             })
         }
+    }
+    fn callback_activation(
+        &self,
+        callback: &CallbackIdentity,
+        key: u32,
+    ) -> Option<(ServiceIdentity, String, Value)> {
+        let registration = self.apps.get(&callback.service.app_id)?;
+        if registration.callback() != *callback {
+            return None;
+        }
+        self.activation(&callback.service.app_id, key)
     }
     fn activation(&self, app_id: &str, key: u32) -> Option<(ServiceIdentity, String, Value)> {
         let registration = self.apps.get(app_id).filter(|value| value.active)?;
@@ -351,22 +420,21 @@ pub struct ShortcutRuntime {
 struct NativeBackend<'a> {
     app: &'a AppHandle,
     runtime: ShortcutRuntime,
-    app_id: String,
 }
 impl ShortcutBackend for NativeBackend<'_> {
-    fn register(&mut self, shortcut: Shortcut) -> Result<(), ()> {
+    fn register(&mut self, shortcut: Shortcut, callback: &CallbackIdentity) -> Result<(), ()> {
         let runtime = self.runtime.clone();
-        let app_id = self.app_id.clone();
+        let callback = callback.clone();
         self.app
             .global_shortcut()
             .on_shortcut(shortcut, move |app, shortcut, event| {
                 if event.state() == ShortcutState::Pressed {
                     let runtime = runtime.clone();
                     let app = app.clone();
-                    let app_id = app_id.clone();
+                    let callback = callback.clone();
                     let key = shortcut.id();
                     tauri::async_runtime::spawn_blocking(move || {
-                        runtime.activate(&app, &app_id, key)
+                        runtime.activate(&app, &callback, key)
                     });
                 }
             })
@@ -437,7 +505,6 @@ impl ShortcutRuntime {
         let mut backend = NativeBackend {
             app,
             runtime: self.clone(),
-            app_id: app_id.into(),
         };
         let result = replace_for_environment(
             &mut registry,
@@ -474,21 +541,40 @@ impl ShortcutRuntime {
         let mut backend = NativeBackend {
             app,
             runtime: self.clone(),
-            app_id: identity.app_id.clone(),
         };
-        match registry.clear_identity(identity, &mut backend) {
+        self.record_clear_result(
+            app,
+            &identity.app_id,
+            registry.clear_identity(identity, &mut backend),
+        );
+    }
+    fn record_clear_result(
+        &self,
+        app: &AppHandle,
+        app_id: &str,
+        result: Result<bool, ShortcutError>,
+    ) {
+        match result {
             Ok(true) => {
                 if let Ok(mut statuses) = self.statuses.lock() {
-                    statuses.remove(&identity.app_id);
+                    statuses.remove(app_id);
                 }
             }
-            Err(error) => self.record_error(app, &identity.app_id, error),
+            Err(error) => self.record_error(app, app_id, error),
             _ => {}
         }
     }
-    fn clear_identity(&self, app: &AppHandle, identity: &ServiceIdentity) {
+    fn clear_callback(&self, app: &AppHandle, callback: &CallbackIdentity) {
         if let Ok(mut registry) = self.registry.lock() {
-            self.clear_identity_locked(app, identity, &mut registry);
+            let mut backend = NativeBackend {
+                app,
+                runtime: self.clone(),
+            };
+            self.record_clear_result(
+                app,
+                &callback.service.app_id,
+                registry.clear_callback(callback, &mut backend),
+            );
         }
     }
     fn record_error(&self, app: &AppHandle, app_id: &str, error: ShortcutError) {
@@ -509,7 +595,7 @@ impl ShortcutRuntime {
             );
         }
     }
-    fn activate(&self, app: &AppHandle, app_id: &str, key: u32) {
+    fn activate(&self, app: &AppHandle, callback: &CallbackIdentity, key: u32) {
         if self.closing.load(Ordering::Acquire) {
             return;
         }
@@ -517,16 +603,16 @@ impl ShortcutRuntime {
             .registry
             .lock()
             .ok()
-            .and_then(|registry| registry.activation(app_id, key));
+            .and_then(|registry| registry.callback_activation(callback, key));
         let Some((identity, window_id, _)) = activation else {
             return;
         };
         let Some(plugin) = current_shortcut_plugin(app, &identity) else {
-            self.clear_identity(app, &identity);
+            self.clear_callback(app, callback);
             return;
         };
         if !plugin.windows.contains_key(&window_id) {
-            self.clear_identity(app, &identity);
+            self.clear_callback(app, callback);
             return;
         }
         if let Some(auxiliary) = app.try_state::<super::auxiliary_window::AuxiliaryWindowRuntime>()
@@ -544,7 +630,6 @@ impl ShortcutRuntime {
         let mut backend = NativeBackend {
             app,
             runtime: self.clone(),
-            app_id: app_id.into(),
         };
         let Ok(mut registry) = self.registry.lock() else {
             return;
@@ -617,13 +702,19 @@ mod tests {
     struct Platform {
         installed: HashSet<u32>,
         fail_register: HashSet<u32>,
+        fail_register_once: HashSet<u32>,
         fail_unregister: HashSet<u32>,
+        callbacks: HashMap<u32, CallbackIdentity>,
     }
     impl ShortcutBackend for Platform {
-        fn register(&mut self, s: Shortcut) -> Result<(), ()> {
-            if self.fail_register.contains(&s.id()) || !self.installed.insert(s.id()) {
+        fn register(&mut self, s: Shortcut, callback: &CallbackIdentity) -> Result<(), ()> {
+            if self.fail_register.contains(&s.id())
+                || self.fail_register_once.remove(&s.id())
+                || !self.installed.insert(s.id())
+            {
                 Err(())
             } else {
+                self.callbacks.insert(s.id(), callback.clone());
                 Ok(())
             }
         }
@@ -632,6 +723,7 @@ mod tests {
                 Err(())
             } else {
                 self.installed.remove(&s.id());
+                self.callbacks.remove(&s.id());
                 Ok(())
             }
         }
@@ -661,6 +753,127 @@ mod tests {
     fn key(value: &str) -> u32 {
         value.parse::<Shortcut>().unwrap().id()
     }
+    #[test]
+    fn delayed_callbacks_cannot_activate_a_reconnected_registration() {
+        let mut registry = ShortcutRegistry::default();
+        let mut platform = Platform::default();
+        let p = plugin();
+        registry
+            .sync(
+                identity(&p.app_id, 1),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        let delayed_key = key("Alt+Shift+A");
+        let delayed_callback = platform.callbacks[&delayed_key].clone();
+        registry
+            .sync(
+                identity(&p.app_id, 2),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        assert!(
+            registry
+                .callback_activation(&delayed_callback, delayed_key)
+                .is_none(),
+            "a queued old callback must not adopt a new service generation"
+        );
+        assert!(registry
+            .callback_activation(&platform.callbacks[&delayed_key], delayed_key)
+            .is_some());
+        let before_revision = platform.callbacks[&delayed_key].clone();
+        let mut changed = event("Alt+Shift+A", "Alt+Shift+R");
+        changed["entries"][0]["id"] = json!("capture-revised");
+        registry
+            .sync(
+                identity(&p.app_id, 2),
+                validate(&p, changed).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        assert!(
+            registry
+                .callback_activation(&before_revision, delayed_key)
+                .is_none(),
+            "same-generation replacements must invalidate old callbacks"
+        );
+        assert!(registry
+            .callback_activation(&platform.callbacks[&delayed_key], delayed_key)
+            .is_some());
+    }
+
+    #[test]
+    fn delayed_callback_cleanup_cannot_clear_a_new_revision_in_the_same_connection() {
+        let mut registry = ShortcutRegistry::default();
+        let mut platform = Platform::default();
+        let p = plugin();
+        registry
+            .sync(
+                identity(&p.app_id, 1),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        let capture = key("Alt+Shift+A");
+        let stale = platform.callbacks[&capture].clone();
+        let mut changed = event("Alt+Shift+A", "Alt+Shift+R");
+        changed["entries"][0]["id"] = json!("capture-revised");
+        registry
+            .sync(
+                identity(&p.app_id, 1),
+                validate(&p, changed).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        assert!(!registry.clear_callback(&stale, &mut platform).unwrap());
+        assert!(registry
+            .callback_activation(&platform.callbacks[&capture], capture)
+            .is_some());
+    }
+
+    #[test]
+    fn a_failed_callback_rebind_restores_the_previous_registration_identity() {
+        let mut registry = ShortcutRegistry::default();
+        let mut platform = Platform::default();
+        let p = plugin();
+        registry
+            .sync(
+                identity(&p.app_id, 1),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        let capture = key("Alt+Shift+A");
+        let original = platform.callbacks[&capture].clone();
+        platform.fail_register_once.insert(capture);
+        assert!(registry
+            .sync(
+                identity(&p.app_id, 2),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform
+            )
+            .is_err());
+        assert_eq!(
+            platform.installed,
+            HashSet::from([capture, key("Alt+Shift+R")])
+        );
+        assert_eq!(platform.callbacks[&capture], original);
+        assert!(registry.callback_activation(&original, capture).is_some());
+        registry
+            .sync(
+                identity(&p.app_id, 2),
+                validate(&p, event("Alt+Shift+A", "Alt+Shift+R")).unwrap(),
+                &mut platform,
+            )
+            .unwrap();
+        assert!(registry.callback_activation(&original, capture).is_none());
+        assert!(registry
+            .callback_activation(&platform.callbacks[&capture], capture)
+            .is_some());
+    }
+
     #[test]
     fn strict_sync_requires_permission_background_identity_declared_distinct_targets_and_fixed_payloads(
     ) {
