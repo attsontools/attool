@@ -14,3 +14,6 @@ pub mod protocol;
 pub mod remote_install;
 
 pub mod shortcuts;
+
+mod image_contract;
+mod image_selection;

@@ -626,6 +626,8 @@ pub fn run() {
             plugin::http_service::plugin_disconnect_native_service,
             plugin::http_service::plugin_list_native_service_statuses,
             plugin::http_service::plugin_native_service_request,
+            plugin::http_service::plugin_image_request,
+            plugin::http_service::plugin_image_select,
             ecommerce::commands::import_psd_template,
             ecommerce::commands::list_ecommerce_templates,
             ecommerce::commands::load_ecommerce_template,

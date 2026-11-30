@@ -272,8 +272,12 @@ function handleLoad() {
     releaseResource: (resourceId) => invoke('plugin_release_frame_resource', {
       appId: props.app.appId, sessionId: resourceSession.sessionId, resourceId
     }),
+    pickImageSelection: (kind, params) => invoke('plugin_image_select', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, kind, params
+    }),
     requestNativeService: props.app.nativeService
-      ? (method, params) => invoke('plugin_native_service_request', {
+      ? (method, params) => invoke(props.app.appId === 'com.attson.image' ? 'plugin_image_request' : 'plugin_native_service_request', {
+          ...(props.app.appId === 'com.attson.image' ? { sessionId: resourceSession.sessionId } : {}),
           appId: props.app.appId,
           method,
           params

@@ -313,6 +313,34 @@ impl AuxiliaryWindowRuntime {
                 "Auxiliary window payload is too large",
             ));
         }
+        if app_id == "com.attson.image" {
+            if !super::image_contract::valid_activation(
+                window_id,
+                &payload,
+                native.is_some(),
+                native.is_some_and(|token| token.shortcut_activation),
+            ) {
+                return Err(AuxiliaryWindowError::new(
+                    "IMAGE_INVALID_PARAMS",
+                    "Invalid image activation payload",
+                ));
+            }
+            if window_id == "pin" {
+                let services = app
+                    .try_state::<super::http_service::NativeServiceRuntime>()
+                    .ok_or_else(session_error)?;
+                let (_, generation, _) = services
+                    .resource_descriptor(
+                        app_id,
+                        payload["resourceId"].as_str().ok_or_else(session_error)?,
+                    )
+                    .await
+                    .map_err(|_| session_error())?;
+                if native.is_none_or(|token| token.service_generation != generation) {
+                    return Err(session_error());
+                }
+            }
+        }
         let gate = self.coordinator.acquire(app_id).await?;
         // Serialize publication with application/frame teardown, including native window creation.
         let _operation = self.operation.lock().map_err(|_| state_lock_error())?;
@@ -618,6 +646,9 @@ impl AuxiliaryWindowRuntime {
             .map_err(|_| state_lock_error())?
             .bind_requested(request, session, app_id, label, entry, main_entry)?;
         for previous in displaced {
+            if let Some(runtime) = app.try_state::<super::http_service::NativeServiceRuntime>() {
+                runtime.revoke_image_frame(&previous);
+            }
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&previous);
             }
@@ -667,6 +698,9 @@ impl AuxiliaryWindowRuntime {
             policy.sessions.remove(session);
             policy.owned_by_session(session)
         };
+        if let Some(runtime) = app.try_state::<super::http_service::NativeServiceRuntime>() {
+            runtime.revoke_image_frame(session);
+        }
         try_each_window(owned, |label| self.close_label(app, label))
     }
 
@@ -700,6 +734,9 @@ impl AuxiliaryWindowRuntime {
         }
         let mut children = Vec::new();
         for session in sessions {
+            if let Some(runtime) = app.try_state::<super::http_service::NativeServiceRuntime>() {
+                runtime.revoke_image_frame(&session);
+            }
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&session);
             }
@@ -746,6 +783,9 @@ impl AuxiliaryWindowRuntime {
             .map_err(|_| state_lock_error())?
             .revoke_app(app_id);
         for session in sessions {
+            if let Some(runtime) = app.try_state::<super::http_service::NativeServiceRuntime>() {
+                runtime.revoke_image_frame(&session);
+            }
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&session);
             }

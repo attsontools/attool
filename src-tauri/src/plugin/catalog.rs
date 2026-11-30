@@ -1112,6 +1112,51 @@ fn validate_catalog(catalog: &PluginCatalog) -> Result<(), CatalogError> {
             ));
         }
         validate_release(&app.channels.stable, &sha256_pattern)?;
+        if app.app_id == "com.attson.image" {
+            let release = &app.channels.stable;
+            if app.name != "AT.Image"
+                || app.publisher_id != "com.attson"
+                || release.publisher_key_id != "attson-image-2026-01"
+                || release.host_api.min != "2.0.0"
+                || release.host_api.max != "2.x"
+                || release.permissions.len() != 5
+                || !super::image_contract::PERMISSIONS
+                    .iter()
+                    .all(|p| release.permissions.iter().any(|v| v == p))
+                || release.artifacts.len() != 5
+            {
+                return Err(CatalogError::new(
+                    "CATALOG_IMAGE_CONTRACT_INVALID",
+                    "Image Catalog contract is invalid",
+                ));
+            }
+            for artifact in &release.artifacts {
+                let os = serde_json::to_value(artifact.os)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let arch = serde_json::to_value(artifact.arch)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let file = format!("AT.Image_{}_{}_{}.atpkg", release.version, os, arch);
+                if super::image_contract::runtime_paths(&os, &arch).is_none()
+                    || artifact.file_name != file
+                    || artifact.url
+                        != format!(
+                            "https://github.com/attsontools/atimage/releases/download/v{}/{file}",
+                            release.version
+                        )
+                {
+                    return Err(CatalogError::new(
+                        "CATALOG_IMAGE_CONTRACT_INVALID",
+                        "Image Catalog artifact must use its immutable release URL",
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1318,6 +1363,16 @@ mod tests {
         }
       }]
     }"#;
+
+    #[test]
+    fn official_image_catalog_requires_identity_and_five_immutable_targets() {
+        let mut catalog: super::PluginCatalog = serde_json::from_str(CATALOG_JSON).unwrap();
+        catalog.apps[0].app_id = "com.attson.image".into();
+        assert!(
+            super::validate_catalog(&catalog).is_err(),
+            "official Image entry must reject Codec identity, key, permissions, targets and URLs"
+        );
+    }
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[
