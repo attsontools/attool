@@ -195,6 +195,28 @@
         "host.external.open",
         "host.app.activate"
       ]
+    },
+    {
+      "appId": "com.attson.image",
+      "slug": "image",
+      "repository": "attsontools/atimage",
+      "artifactPrefix": "AT.Image",
+      "name": "AT.Image",
+      "description": "截图 / 录屏 / 标注 / 压缩 / 转换 / OCR",
+      "publisherId": "com.attson",
+      "publisherKeySecret": "ATIMAGE_PUBLISHER_KEY_ID",
+      "icon": "image",
+      "hostApi": {
+        "min": "2.0.0",
+        "max": "2.x"
+      },
+      "permissions": [
+        "host.theme.read",
+        "host.ui.auxiliary",
+        "host.ui.shortcuts",
+        "host.image.process",
+        "host.image.capture"
+      ]
     }
   ]
 }

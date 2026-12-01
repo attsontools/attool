@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "tesseract": {
+    "version": "5.5.3",
+    "vcpkgCommit": "67972e92edd181d433927b42d8ab4bfa52ac164a",
+    "linkage": "static"
+  },
+  "tessdata": {
+    "commit": "65727574dfcd264acbb0c3e07860e4e9e9b22185",
+    "languages": [
+      "eng",
+      "chi_sim",
+      "chi_tra",
+      "jpn"
+    ],
+    "sha256": {
+      "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+      "chi_sim": "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
+      "chi_tra": "529c5b5797d64b126065cd55f2bb4c7fd7b15790798091b1ff259941a829330b",
+      "jpn": "1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d"
+    },
+    "licenseSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  "gstreamer": {
+    "abi": "1.0",
+    "minimumVersion": "1.24",
+    "elements": [
+      "appsrc",
+      "videoconvert",
+      "videocrop",
+      "videoscale",
+      "queue",
+      "vp8enc",
+      "webmmux",
+      "filesink"
+    ],
+    "plugins": [
+      "libgstapp.so",
+      "libgstcoreelements.so",
+      "libgstmatroska.so",
+      "libgstvideoconvertscale.so",
+      "libgstvideocrop.so",
+      "libgstvpx.so"
+    ],
+    "libraries": [
+      "libvpx.so.9"
+    ]
+  },
+  "targets": {
+    "aarch64-apple-darwin": {
+      "os": "macos",
+      "arch": "aarch64",
+      "triplet": "arm64-osx",
+      "licenses": [
+        "mbedtls",
+        "libxml2"
+      ]
+    },
+    "x86_64-apple-darwin": {
+      "os": "macos",
+      "arch": "x86_64",
+      "triplet": "x64-osx",
+      "licenses": [
+        "mbedtls",
+        "libxml2"
+      ]
+    },
+    "aarch64-unknown-linux-gnu": {
+      "os": "linux",
+      "arch": "aarch64",
+      "triplet": "arm64-linux",
+      "licenses": [
+        "libxml2"
+      ]
+    },
+    "x86_64-unknown-linux-gnu": {
+      "os": "linux",
+      "arch": "x86_64",
+      "triplet": "x64-linux",
+      "licenses": [
+        "libxml2"
+      ]
+    },
+    "x86_64-pc-windows-msvc": {
+      "os": "windows",
+      "arch": "x86_64",
+      "triplet": "x64-windows-static",
+      "licenses": []
+    }
+  },
+  "licenses": [
+    "tesseract",
+    "leptonica",
+    "curl",
+    "libarchive",
+    "libjpeg-turbo",
+    "libpng",
+    "tiff",
+    "zlib",
+    "libwebp",
+    "giflib",
+    "openjpeg",
+    "bzip2",
+    "liblzma",
+    "libspng",
+    "lz4",
+    "openssl",
+    "zstd"
+  ]
+}

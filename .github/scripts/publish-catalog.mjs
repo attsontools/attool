@@ -1,3 +1,4 @@
+import { verifyImageManifest, verifyImagePayload, verifyImageArtifacts } from './image-package-policy.mjs';
 import {
   createHash,
   createPrivateKey,
@@ -101,6 +102,9 @@ export function createCatalog({
   }
 
   requireApplicationPolicy(application);
+  if (application.appId === 'com.attson.image' && publisherKeyId !== 'attson-image-2026-01') {
+    throw new Error('Image Publisher key identity is invalid');
+  }
   const previousApp = previousCatalog.apps.find((app) => app.appId === application.appId);
 
   const publisher = root.publishers.find((candidate) => candidate.publisherId === application.publisherId);
@@ -476,6 +480,8 @@ export async function inspectPluginPackage({
       }
     }
 
+    if (application.appId === 'com.attson.image') await verifyImagePayload(extracted, manifest);
+
     const packageStat = await stat(packagePath);
     return {
       os: manifest.target.os,
@@ -491,6 +497,10 @@ export async function inspectPluginPackage({
 }
 
 function requireApplicationPackageLayout(application, manifest) {
+  if (application.appId === 'com.attson.image') {
+    verifyImageManifest(manifest);
+    return;
+  }
   if (application.appId === 'com.attson.clipboard') {
     const windows = manifest.target.os === 'windows';
     const serviceEntry = `native/atclipboard-service${windows ? '.exe' : ''}`;
@@ -608,6 +618,9 @@ export async function inspectCodecPackage(options) {
 }
 
 function validateArtifacts(application, assets, tagName, version) {
+  if (application.appId === 'com.attson.image') {
+    verifyImageArtifacts(application.repository, version, assets);
+  }
   if (!Array.isArray(assets) || assets.length !== EXPECTED_TARGETS.length) {
     throw new Error(`${application.name} release must contain exactly the five supported plugin targets`);
   }
