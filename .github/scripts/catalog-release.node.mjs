@@ -102,9 +102,10 @@ describe('Catalog release generation', () => {
 
     assert.equal(
       dependency,
-      'https://gh-proxy.com/https://github.com/attsontools/attool-plugin-sdk/archive/7300706aa5b492cd3ef6e8e5a88153cb81ac61e0.tar.gz'
+      'https://gh-proxy.com/https://github.com/attsontools/attool-plugin-sdk/archive/c037669a13b98c5d63c6f19c8ee846a63e40c688.tar.gz'
     );
     assert.ok(lockfile.includes(dependency));
+    assert.ok(lockfile.includes('sha512-H78WBbirRQrgcQeiVwBVak8OahIJdoR8LUlMnMJUDwk/B+BGzYB5BYFGAfojgXznwLZdGmGqJmX4KTsxbD0w0A=='));
   });
 
   it('loads JSON release policy by app ID and slug', async () => {
@@ -291,6 +292,31 @@ describe('Catalog release generation', () => {
 
     assert.deepEqual(await loadCatalogApplication('com.attson.video'), expected);
     assert.deepEqual(await loadCatalogApplicationBySlug('video'), expected);
+  });
+
+  it('loads the production Image release policy by app ID and slug', async () => {
+    const expected = {
+      appId: 'com.attson.image',
+      slug: 'image',
+      repository: 'attsontools/atimage',
+      artifactPrefix: 'AT.Image',
+      name: 'AT.Image',
+      description: '截图 / 录屏 / 标注 / 压缩 / 转换 / OCR',
+      publisherId: 'com.attson',
+      publisherKeySecret: 'ATIMAGE_PUBLISHER_KEY_ID',
+      icon: 'image',
+      hostApi: { min: '2.0.0', max: '2.x' },
+      permissions: [
+        'host.theme.read',
+        'host.ui.auxiliary',
+        'host.ui.shortcuts',
+        'host.image.process',
+        'host.image.capture'
+      ]
+    };
+
+    assert.deepEqual(await loadCatalogApplication('com.attson.image'), expected);
+    assert.deepEqual(await loadCatalogApplicationBySlug('image'), expected);
   });
 
   it('rejects ambiguous or out-of-scope application registry entries', async () => {

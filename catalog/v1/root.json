@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sequence": 11,
-  "issuedAt": "2026-11-27T16:06:35.000Z",
+  "sequence": 12,
+  "issuedAt": "2026-12-01T15:25:58.000Z",
   "expiresAt": "2031-11-11T03:17:47.000Z",
   "catalogKeys": [
     {
@@ -105,6 +105,14 @@
           "status": "active",
           "notBefore": "2026-11-27T16:06:35.000Z",
           "notAfter": "2027-11-27T16:06:35.000Z"
+        },
+        {
+          "keyId": "attson-image-2026-01",
+          "algorithm": "ed25519",
+          "publicKey": "46GnrESr2bo8fDuOoHJHej81/9ilHpnOo7rFneeYrbA=",
+          "status": "active",
+          "notBefore": "2026-12-01T15:25:58.000Z",
+          "notAfter": "2027-12-01T15:25:58.000Z"
         }
       ]
     }

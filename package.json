@@ -19,7 +19,7 @@
     "rotate:catalog-keys:retire:prod": "tsx .github/scripts/retire-production-catalog-keys.mjs",
     "authorize:publisher:prod": "tsx .github/scripts/authorize-production-publisher.mjs",
     "test": "vitest run",
-    "test:catalog": "tsx --test .github/scripts/catalog-release.node.mjs .github/scripts/catalog-key-rotation.node.mjs"
+    "test:catalog": "tsx --test .github/scripts/catalog-release.node.mjs .github/scripts/catalog-key-rotation.node.mjs .github/scripts/image-package-policy.node.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.3",
@@ -30,7 +30,7 @@
     "vue": "^3.5.33"
   },
   "devDependencies": {
-    "@attson/plugin-sdk": "https://gh-proxy.com/https://github.com/attsontools/attool-plugin-sdk/archive/7300706aa5b492cd3ef6e8e5a88153cb81ac61e0.tar.gz",
+    "@attson/plugin-sdk": "https://gh-proxy.com/https://github.com/attsontools/attool-plugin-sdk/archive/c037669a13b98c5d63c6f19c8ee846a63e40c688.tar.gz",
     "@tauri-apps/cli": "2.12.2",
     "@vitejs/plugin-vue": "^6.0.6",
     "esbuild": "^0.28.0",
