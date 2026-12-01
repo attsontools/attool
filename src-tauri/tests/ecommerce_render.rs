@@ -118,7 +118,7 @@ fn renders_text_background_shadow_and_decoration() {
 
     let image = image::open(&outputs[0].file_path).unwrap().to_rgba8();
     assert_eq!(
-        image.get_pixel(34, 40).0,
+        image.get_pixel(205, 40).0,
         [255, 221, 102, 255],
         "background should be rendered"
     );

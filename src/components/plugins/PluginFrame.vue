@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { NButton, NSpin, useMessage } from 'naive-ui';
@@ -13,6 +12,8 @@ import {
   type HostFileSaveRequest,
   type HostTemplateFilePickRequest,
   type HostUiOpenRequest,
+  type HostUiSize,
+  type HostUiInputRegion,
   type PluginHostSession
 } from './pluginHost';
 import { createLatestActivationDispatcher } from './auxiliaryActivation';
@@ -23,6 +24,7 @@ import type {
 } from './appActivation';
 import {
   pluginFrameFailureMessage,
+  preparePluginFrameSession,
   validatePluginFrameFailure,
   type PluginFrameSession
 } from './pluginFrameSession';
@@ -74,13 +76,12 @@ type AuxiliaryActivation = {
 const activationDispatcher = createLatestActivationDispatcher<AuxiliaryActivation>({
   fetchLatest: () => invoke<AuxiliaryActivation | null>(
     'plugin_get_auxiliary_activation',
-    { appId: props.app.appId, windowId: props.windowId }
+    { sessionId: frameResourceSession?.sessionId }
   ),
   deliver: (activation) => session?.notifyActivated(activation.payload),
   acknowledge: async (activation) => {
     await invoke<boolean>('plugin_ack_auxiliary_activation', {
-      appId: props.app.appId,
-      windowId: props.windowId,
+      sessionId: frameResourceSession?.sessionId,
       activationId: activation.activationId
     });
   },
@@ -170,7 +171,7 @@ async function prepareFrame() {
           if (payload.appId === props.app.appId) session?.notifyNativeServiceEvent(payload.event);
         }
       );
-      if (disposed) {
+      if (disposed || revision !== reloadRevision.value) {
         unlisten();
         return;
       }
@@ -184,19 +185,26 @@ async function prepareFrame() {
           activationDispatcher.enqueue(payload);
         }
       );
-      if (disposed) {
+      if (disposed || revision !== reloadRevision.value) {
         unlisten();
         return;
       }
       auxiliaryActivationUnlisten = unlisten;
     }
-    if (props.app.nativeService) {
-      await invoke('plugin_connect_native_service', { appId: props.app.appId });
-    }
-    const created = await invoke<PluginFrameSession>('plugin_create_frame_session', {
-      appId: props.app.appId,
-      entry: frameEntry.value
+    const created = await preparePluginFrameSession({
+      prepare: async () => {
+        if (props.app.nativeService) {
+          await invoke('plugin_connect_native_service', { appId: props.app.appId });
+        }
+      },
+      isCurrent: () => !disposed && revision === reloadRevision.value,
+      create: () => invoke<PluginFrameSession>('plugin_create_frame_session', {
+        appId: props.app.appId,
+        entry: frameEntry.value
+      }),
+      revoke: revokeCreatedSession
     });
+    if (!created) return;
     if (disposed || revision !== reloadRevision.value) {
       await revokeCreatedSession(created);
       return;
@@ -209,14 +217,6 @@ async function prepareFrame() {
     if (disposed || revision !== reloadRevision.value) return;
     await handleLaunchFailure(serviceErrorMessage(reason));
   }
-}
-
-async function openAuxiliaryWindow(input: HostUiOpenRequest) {
-  return invoke('plugin_open_auxiliary_window', {
-    appId: props.app.appId,
-    windowId: input.windowId,
-    payload: input.payload
-  });
 }
 
 async function openExternal(url: string) {
@@ -234,6 +234,9 @@ function handleLoad() {
   }
   state.value = 'connecting';
   errorMessage.value = '';
+  const controlAuxiliary = (control: unknown) => invoke('plugin_auxiliary_control', {
+    sessionId: resourceSession.sessionId, control
+  });
   const channel = new MessageChannel();
   session = createPluginHostSession({
     app: props.app,
@@ -251,12 +254,30 @@ function handleLoad() {
     copyText: writeText,
     openExternal,
     activateApp: props.activateApp,
-    openAuxiliaryWindow,
-    closeAuxiliaryWindow: props.auxiliary
-      ? () => getCurrentWindow().close()
-      : undefined,
+    openAuxiliaryWindow: (input: HostUiOpenRequest) => invoke('plugin_open_auxiliary_window', {
+      appId: props.app.appId, windowId: input.windowId, payload: input.payload,
+      sessionId: resourceSession.sessionId
+    }),
+    closeAuxiliaryWindow: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'close' }); } : undefined,
+    resizeAuxiliaryWindow: props.auxiliary ? (size: HostUiSize) => controlAuxiliary({ kind: 'resize', ...size }) : undefined,
+    startAuxiliaryDrag: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'startDrag' }); } : undefined,
+    setAuxiliaryInputRegion: props.auxiliary ? async (region: HostUiInputRegion | null) => { await controlAuxiliary({ kind: 'setInputRegion', region }); } : undefined,
+    frameOrigin: new URL(resourceSession.url).origin,
+    shortcutState: () => invoke('plugin_shortcut_state', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId
+    }),
+    resolveResource: (resourceId) => invoke('plugin_resolve_frame_resource', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, resourceId
+    }),
+    releaseResource: (resourceId) => invoke('plugin_release_frame_resource', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, resourceId
+    }),
+    pickImageSelection: (kind, params) => invoke('plugin_image_select', {
+      appId: props.app.appId, sessionId: resourceSession.sessionId, kind, params
+    }),
     requestNativeService: props.app.nativeService
-      ? (method, params) => invoke('plugin_native_service_request', {
+      ? (method, params) => invoke(props.app.appId === 'com.attson.image' ? 'plugin_image_request' : 'plugin_native_service_request', {
+          ...(props.app.appId === 'com.attson.image' ? { sessionId: resourceSession.sessionId } : {}),
           appId: props.app.appId,
           method,
           params
@@ -412,7 +433,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="plugin-frame" :class="{ auxiliary }">
+  <section class="plugin-frame" :class="{ auxiliary, overlay: auxiliary && windowId && app.windows[windowId]?.presentation === 'fullscreenOverlay' }">
     <iframe
       v-if="serviceReady && frameUrl"
       ref="frame"
@@ -482,5 +503,13 @@ iframe {
 .error-state strong {
   color: var(--text);
   font-size: var(--fs-md);
+}
+</style>
+
+<style>
+body:has(.plugin-frame.overlay),
+.plugin-frame.overlay,
+.plugin-frame.overlay iframe {
+  background: transparent;
 }
 </style>

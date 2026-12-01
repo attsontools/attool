@@ -74,10 +74,24 @@ fn default_native_service_lifecycle() -> String {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuxiliaryWindow {
     pub entry: String,
     pub presentation: String,
+    #[serde(
+        default = "default_instance_policy",
+        deserialize_with = "deserialize_instance_policy"
+    )]
+    pub instance_policy: String,
+}
+
+fn default_instance_policy() -> String {
+    "single".to_string()
+}
+fn deserialize_instance_policy<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_instance_policy))
 }
 
 #[derive(Debug)]
@@ -220,6 +234,9 @@ pub fn inspect_package(
     validate_manifest(&manifest, environment)?;
     verify_signature(&manifest, &manifest_value, &signature_bytes, trusted_keys)?;
     verify_files(&mut archive, &manifest)?;
+    if manifest.app_id == "com.attson.image" {
+        validate_image_runtime(&mut archive, &manifest)?;
+    }
 
     Ok(InspectedPackage {
         app_id: manifest.app_id,
@@ -303,7 +320,9 @@ pub fn extract_package(
         return Err(error);
     }
     if let Some(service) = &package.native_service {
-        if let Err(error) = set_native_payload_permissions(destination, package.files.keys()) {
+        if let Err(error) =
+            set_native_payload_permissions(destination, &package.app_id, package.files.keys())
+        {
             let _ = fs::remove_dir_all(destination);
             return Err(error);
         }
@@ -314,13 +333,18 @@ pub fn extract_package(
 
 fn set_native_payload_permissions<'a>(
     destination: &Path,
+    app_id: &str,
     files: impl Iterator<Item = &'a String>,
 ) -> Result<(), PackageError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        for relative in files.filter(|relative| relative.starts_with("native/")) {
+        for relative in files.filter(|relative| {
+            relative.starts_with("native/")
+                || app_id == "com.attson.image"
+                    && relative.as_str() == "runtime/tesseract/bin/tesseract"
+        }) {
             let path = destination.join(relative);
             let mut permissions = fs::metadata(&path)
                 .map_err(|error| {
@@ -340,7 +364,7 @@ fn set_native_payload_permissions<'a>(
         }
     }
     #[cfg(not(unix))]
-    let _ = (destination, files);
+    let _ = (destination, app_id, files);
     Ok(())
 }
 
@@ -387,10 +411,156 @@ fn verify_archive_layout(
     Ok(())
 }
 
+fn invalid_image_package() -> PackageError {
+    PackageError::new(
+        "PLUGIN_IMAGE_CONTRACT_INVALID",
+        "Image package contract is invalid",
+    )
+}
+fn validate_image_manifest(manifest: &Manifest) -> Result<(), PackageError> {
+    let invalid = invalid_image_package;
+    let (_, runtime) =
+        super::image_contract::runtime_paths(&manifest.target.os, &manifest.target.arch)
+            .ok_or_else(invalid)?;
+    let service = format!(
+        "native/atimage-service{}",
+        if manifest.target.os == "windows" {
+            ".exe"
+        } else {
+            ""
+        }
+    );
+    let mut required: HashSet<String> = [
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+        "ui/index.html",
+        "ui/capture.html",
+        "ui/recording.html",
+        "ui/pin.html",
+        "runtime/manifest.json",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .collect();
+    required.insert(service.clone());
+    required.extend(runtime.into_iter().map(|path| format!("runtime/{path}")));
+    if manifest.name != "AT.Image"
+        || manifest.publisher.id != "com.attson"
+        || manifest.publisher.name != "Attson"
+        || manifest.publisher.key_id != "attson-image-2026-01"
+        || manifest.host_api.min != "2.0.0"
+        || manifest.host_api.max != "2.x"
+        || manifest.ui.entry != "ui/index.html"
+        || manifest.permissions.len() != 5
+        || !super::image_contract::PERMISSIONS
+            .iter()
+            .all(|p| manifest.permissions.iter().any(|v| v == p))
+        || manifest.ui.windows.len() != 3
+        || ![
+            (
+                "capture-overlay",
+                "ui/capture.html",
+                "fullscreenOverlay",
+                "single",
+            ),
+            (
+                "recording-overlay",
+                "ui/recording.html",
+                "fullscreenOverlay",
+                "single",
+            ),
+            ("pin", "ui/pin.html", "floatingPin", "multiple"),
+        ]
+        .iter()
+        .all(|(id, entry, presentation, policy)| {
+            manifest.ui.windows.get(*id).is_some_and(|w| {
+                w.entry == *entry && w.presentation == *presentation && w.instance_policy == *policy
+            })
+        })
+        || !manifest.native_service.as_ref().is_some_and(|s| {
+            s.entry == service
+                && s.version == manifest.version
+                && s.lifecycle == "background"
+                && s.protocol_version == 1
+                && manifest.files.get(&service) == Some(&s.sha256)
+        })
+        || required
+            .iter()
+            .any(|path| !manifest.files.contains_key(path))
+        || manifest.files.keys().any(|path| {
+            !required.contains(path)
+                && !regex::Regex::new(r"^ui/assets/[A-Za-z0-9_-]+\.(js|css|png|svg|webp|woff2?)$")
+                    .unwrap()
+                    .is_match(path)
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn validate_image_runtime(
+    archive: &mut ZipArchive<File>,
+    manifest: &Manifest,
+) -> Result<(), PackageError> {
+    let invalid = invalid_image_package;
+    let descriptor: Value = serde_json::from_slice(&read_entry(
+        archive,
+        "runtime/manifest.json",
+        MAX_MANIFEST_BYTES,
+    )?)
+    .map_err(|_| invalid())?;
+    let (triple, paths) =
+        super::image_contract::runtime_paths(&manifest.target.os, &manifest.target.arch)
+            .ok_or_else(invalid)?;
+    let policy = super::image_contract::runtime_policy();
+    let mut expected = serde_json::json!({"schemaVersion":1,"target":triple,"tesseract":policy["tesseract"],"tessdata":policy["tessdata"],"files":descriptor["files"]});
+    if manifest.target.os == "linux" {
+        expected["gstreamer"] = policy["gstreamer"].clone();
+    }
+    let files = descriptor["files"].as_object().ok_or_else(invalid)?;
+    if descriptor != expected
+        || files.len() != paths.len()
+        || paths.iter().any(|path| {
+            files.get(path).and_then(Value::as_str)
+                != manifest
+                    .files
+                    .get(&format!("runtime/{path}"))
+                    .map(String::as_str)
+        })
+    {
+        return Err(invalid());
+    }
+    for language in policy["tessdata"]["languages"].as_array().unwrap() {
+        let language = language.as_str().unwrap();
+        if descriptor["files"][format!("tesseract/tessdata/{language}.traineddata")]
+            != policy["tessdata"]["sha256"][language]
+        {
+            return Err(invalid());
+        }
+    }
+    if descriptor["files"]["notices/tessdata-LICENSE"] != policy["tessdata"]["licenseSha256"]
+        || read_entry(archive, "runtime/tesseract/VERSION", 32)? != b"5.5.3\n"
+        || manifest.target.os == "linux"
+            && read_entry(archive, "runtime/gstreamer/VERSION", 32)? != b"1.24\n"
+        || read_entry(archive, "THIRD_PARTY_NOTICES.md", 1024 * 1024)?
+            != read_entry(
+                archive,
+                "runtime/notices/THIRD_PARTY_NOTICES.md",
+                1024 * 1024,
+            )?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn validate_manifest(
     manifest: &Manifest,
     environment: &HostEnvironment,
 ) -> Result<(), PackageError> {
+    if manifest.app_id == "com.attson.image" {
+        validate_image_manifest(manifest)?;
+    }
     if manifest.schema_version != 1 {
         return Err(PackageError::new(
             "PLUGIN_MANIFEST_SCHEMA_UNSUPPORTED",
@@ -428,6 +598,9 @@ fn validate_manifest(
                 | "host.clipboard.write"
                 | "host.external.open"
                 | "host.video.extract"
+                | "host.ui.shortcuts"
+                | "host.image.process"
+                | "host.image.capture"
         )
     }) {
         return Err(PackageError::new(
@@ -477,8 +650,10 @@ fn validate_manifest(
                 || !manifest.files.contains_key(&window.entry)
                 || !matches!(
                     window.presentation.as_str(),
-                    "bottomPanel" | "centeredDialog"
+                    "bottomPanel" | "centeredDialog" | "fullscreenOverlay" | "floatingPin"
                 )
+                || !matches!(window.instance_policy.as_str(), "single" | "multiple")
+                || (window.instance_policy == "multiple" && window.presentation != "floatingPin")
         })
     {
         return Err(PackageError::new(
@@ -506,6 +681,9 @@ fn validate_manifest(
             || permission == "host.template.project"
             || permission == "host.clipboard.history"
             || permission == "host.video.extract"
+            || permission == "host.ui.shortcuts"
+            || permission == "host.image.process"
+            || permission == "host.image.capture"
     });
     if (host_min.major == 2) != manifest.native_service.is_some()
         || (requests_native_service && manifest.native_service.is_none())
@@ -524,6 +702,40 @@ fn validate_manifest(
         return Err(PackageError::new(
             "PLUGIN_NATIVE_SERVICE_REQUIRED",
             "Background native services require a Native Service Host permission",
+        ));
+    }
+    if manifest.permissions.iter().any(|permission| {
+        matches!(
+            permission.as_str(),
+            "host.ui.shortcuts" | "host.image.capture"
+        )
+    }) && !manifest
+        .native_service
+        .as_ref()
+        .is_some_and(|service| service.lifecycle == "background")
+    {
+        return Err(PackageError::new(
+            "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            "Shortcuts and capture require a background Native Service",
+        ));
+    }
+    if manifest
+        .permissions
+        .iter()
+        .any(|permission| permission == "host.image.capture")
+        && (!manifest
+            .permissions
+            .iter()
+            .any(|permission| permission == "host.ui.auxiliary")
+            || !manifest
+                .ui
+                .windows
+                .values()
+                .any(|window| window.presentation == "fullscreenOverlay"))
+    {
+        return Err(PackageError::new(
+            "PLUGIN_UI_WINDOW_INVALID",
+            "Capture requires auxiliary UI and a fullscreen overlay",
         ));
     }
     Ok(())
@@ -1049,8 +1261,159 @@ mod tests {
     }
 
     #[test]
+    fn defaults_omitted_and_null_instance_policy_to_single_like_sdk() {
+        for policy in [
+            serde_json::json!({"entry":"ui/history.html", "presentation":"bottomPanel"}),
+            serde_json::json!({"entry":"ui/history.html", "presentation":"bottomPanel", "instancePolicy":null}),
+        ] {
+            let (_directory, path, key) = clipboard_package(
+                "background",
+                serde_json::json!({"history":policy}),
+                serde_json::json!(["host.ui.auxiliary", "host.clipboard.history"]),
+            );
+            let keys = HashMap::from([("attool-p0-test".into(), key.verifying_key())]);
+            let result = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys);
+            assert!(
+                result.is_ok(),
+                "SDK default policy must be accepted: {result:?}"
+            );
+            assert_eq!(result.unwrap().windows["history"].instance_policy, "single");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn image_runtime_tesseract_is_executable_after_host_extraction() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let executable = "runtime/tesseract/bin/tesseract".to_string();
+        let data = "runtime/tesseract/tessdata/eng.traineddata".to_string();
+        for path in [&executable, &data] {
+            let path = directory.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"payload").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        super::set_native_payload_permissions(
+            directory.path(),
+            "com.example.other",
+            [&executable, &data].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(directory.path().join(&executable))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        super::set_native_payload_permissions(
+            directory.path(),
+            "com.attson.image",
+            [&executable, &data].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(directory.path().join(&executable))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(directory.path().join(&data))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn official_image_identity_cannot_use_a_generic_native_package() {
+        let manifest: super::Manifest = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1,"appId":"com.attson.image","name":"Other","version":"0.1.0-alpha.0",
+            "publisher":{"id":"com.attson","name":"Attson","keyId":"attson-image-2026-01"},
+            "target":{"os":std::env::consts::OS,"arch":std::env::consts::ARCH},"hostApi":{"min":"2.0.0","max":"2.x"},
+            "ui":{"entry":"ui/index.html"},"permissions":["host.image.process"],
+            "nativeService":{"entry":"native/atimage-service","version":"0.1.0-alpha.0","sha256":"a".repeat(64),"protocolVersion":1,"lifecycle":"background"},
+            "files":{"ui/index.html":"a".repeat(64),"native/atimage-service":"a".repeat(64)}
+        })).unwrap();
+        assert!(super::validate_manifest(&manifest,&HostEnvironment::current("2.0.0")).is_err(), "official Image identity must require its exact product, permissions, windows, runtime and license contract");
+    }
+
+    #[test]
+    fn accepts_image_sdk_window_and_permission_contract() {
+        let (_directory, path, key) = clipboard_package(
+            "background",
+            serde_json::json!({
+                "capture-overlay": { "entry": "ui/history.html", "presentation": "fullscreenOverlay", "instancePolicy": "single" },
+                "recording-overlay": { "entry": "ui/preview.html", "presentation": "fullscreenOverlay" },
+                "pin": { "entry": "ui/preview.html", "presentation": "floatingPin", "instancePolicy": "multiple" }
+            }),
+            serde_json::json!([
+                "host.ui.auxiliary",
+                "host.ui.shortcuts",
+                "host.image.process",
+                "host.image.capture"
+            ]),
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), key.verifying_key())]);
+        let result = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys);
+        assert!(
+            result.is_ok(),
+            "SDK image contract must be accepted: {result:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_sdk_image_permission_relationships() {
+        for (lifecycle, permissions, windows, code) in [
+            (
+                "onDemand",
+                serde_json::json!(["host.ui.shortcuts"]),
+                serde_json::json!({}),
+                "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            ),
+            (
+                "onDemand",
+                serde_json::json!(["host.image.capture", "host.ui.auxiliary"]),
+                serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay"}}),
+                "PLUGIN_NATIVE_SERVICE_REQUIRED",
+            ),
+            (
+                "background",
+                serde_json::json!(["host.image.capture"]),
+                serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay"}}),
+                "PLUGIN_UI_WINDOW_INVALID",
+            ),
+            (
+                "background",
+                serde_json::json!(["host.image.capture", "host.ui.auxiliary"]),
+                serde_json::json!({"pin": {"entry":"ui/history.html", "presentation":"floatingPin"}}),
+                "PLUGIN_UI_WINDOW_INVALID",
+            ),
+        ] {
+            let (_directory, path, key) = clipboard_package(lifecycle, windows, permissions);
+            let keys = HashMap::from([("attool-p0-test".to_string(), key.verifying_key())]);
+            assert_eq!(
+                inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_auxiliary_window_declarations() {
         for windows in [
+            serde_json::json!({"overlay": {"entry":"ui/history.html", "presentation":"fullscreenOverlay", "instancePolicy":"multiple"}}),
+            serde_json::json!({"dialog": {"entry":"ui/history.html", "presentation":"centeredDialog", "instancePolicy":"multiple"}}),
+            serde_json::json!({"pin": {"entry":"ui/history.html", "presentation":"floatingPin", "instancePolicy":"pooled"}}),
             serde_json::json!({
                 "History": { "entry": "ui/history.html", "presentation": "bottomPanel" }
             }),

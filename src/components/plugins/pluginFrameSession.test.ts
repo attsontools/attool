@@ -2,8 +2,56 @@ import { describe, expect, it } from 'vitest';
 
 import {
   pluginFrameFailureMessage,
-  validatePluginFrameFailure
+  preparePluginFrameSession,
+  validatePluginFrameFailure,
+  type PluginFrameSession
 } from './pluginFrameSession';
+
+describe('frame preparation lifecycle', () => {
+  it('revokes a resource session if its creation finishes after disposal', async () => {
+    let finishCreation!: (session: PluginFrameSession) => void;
+    let creationStarted!: () => void;
+    const started = new Promise<void>((resolve) => { creationStarted = resolve; });
+    const creation = new Promise<PluginFrameSession>((resolve) => {
+      finishCreation = resolve;
+    });
+    let current = true;
+    const revoked: string[] = [];
+    const pending = preparePluginFrameSession({
+      prepare: async () => {},
+      isCurrent: () => current,
+      create: () => { creationStarted(); return creation; },
+      revoke: async (session) => { revoked.push(session.sessionId); }
+    });
+    await started;
+    current = false;
+    finishCreation({ sessionId: 'stale', launchToken: 'stale', url: 'stale' });
+    expect(await pending).toBeNull();
+    expect(revoked).toEqual(['stale']);
+  });
+
+  it.each(['disposed', 'replaced'])('does not create a frame after preparation becomes %s', async (reason) => {
+    let finishPreparation!: () => void;
+    const preparation = new Promise<void>((resolve) => { finishPreparation = resolve; });
+    let disposed = false;
+    let revision = 1;
+    let creations = 0;
+    const pending = preparePluginFrameSession({
+      prepare: () => preparation,
+      isCurrent: () => !disposed && revision === 1,
+      create: async () => {
+        creations++;
+        return { sessionId: 'stale', launchToken: 'stale', url: 'stale' };
+      },
+      revoke: async () => {}
+    });
+    if (reason === 'disposed') disposed = true;
+    else revision++;
+    finishPreparation();
+    expect(await pending).toBeNull();
+    expect(creations).toBe(0);
+  });
+});
 
 describe('plugin frame failure messages', () => {
   const source = {};

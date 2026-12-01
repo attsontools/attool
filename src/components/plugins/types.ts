@@ -8,7 +8,8 @@ export interface NativeService {
 
 export interface PluginAuxiliaryWindow {
   entry: string;
-  presentation: 'bottomPanel' | 'centeredDialog';
+  presentation: 'bottomPanel' | 'centeredDialog' | 'fullscreenOverlay' | 'floatingPin';
+  instancePolicy?: 'single' | 'multiple';
 }
 
 export interface InspectedPluginPackage {

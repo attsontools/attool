@@ -17,7 +17,7 @@ const CATALOG_BASE_URL: &str =
     "https://raw.githubusercontent.com/attsontools/attool/main/catalog/v1";
 const METADATA_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const SIGNATURE_LIMIT_BYTES: usize = 1024;
-const KNOWN_PERMISSIONS: [&str; 14] = [
+const KNOWN_PERMISSIONS: [&str; 17] = [
     "host.theme.read",
     "host.file.save",
     "host.notification.show",
@@ -32,6 +32,9 @@ const KNOWN_PERMISSIONS: [&str; 14] = [
     "host.clipboard.write",
     "host.external.open",
     "host.video.extract",
+    "host.ui.shortcuts",
+    "host.image.process",
+    "host.image.capture",
 ];
 
 #[derive(Debug, Clone)]
@@ -1109,6 +1112,51 @@ fn validate_catalog(catalog: &PluginCatalog) -> Result<(), CatalogError> {
             ));
         }
         validate_release(&app.channels.stable, &sha256_pattern)?;
+        if app.app_id == "com.attson.image" {
+            let release = &app.channels.stable;
+            if app.name != "AT.Image"
+                || app.publisher_id != "com.attson"
+                || release.publisher_key_id != "attson-image-2026-01"
+                || release.host_api.min != "2.0.0"
+                || release.host_api.max != "2.x"
+                || release.permissions.len() != 5
+                || !super::image_contract::PERMISSIONS
+                    .iter()
+                    .all(|p| release.permissions.iter().any(|v| v == p))
+                || release.artifacts.len() != 5
+            {
+                return Err(CatalogError::new(
+                    "CATALOG_IMAGE_CONTRACT_INVALID",
+                    "Image Catalog contract is invalid",
+                ));
+            }
+            for artifact in &release.artifacts {
+                let os = serde_json::to_value(artifact.os)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let arch = serde_json::to_value(artifact.arch)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let file = format!("AT.Image_{}_{}_{}.atpkg", release.version, os, arch);
+                if super::image_contract::runtime_paths(&os, &arch).is_none()
+                    || artifact.file_name != file
+                    || artifact.url
+                        != format!(
+                            "https://github.com/attsontools/atimage/releases/download/v{}/{file}",
+                            release.version
+                        )
+                {
+                    return Err(CatalogError::new(
+                        "CATALOG_IMAGE_CONTRACT_INVALID",
+                        "Image Catalog artifact must use its immutable release URL",
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1149,7 +1197,10 @@ fn validate_release(release: &CatalogRelease, sha256_pattern: &Regex) -> Result<
             || permission == "host.download.tasks"
             || permission == "host.template.project"
             || permission == "host.clipboard.history"
-            || permission == "host.video.extract")
+            || permission == "host.video.extract"
+            || permission == "host.ui.shortcuts"
+            || permission == "host.image.process"
+            || permission == "host.image.capture")
             && host_api_major != Some(2)
         {
             return Err(CatalogError::new(
@@ -1312,6 +1363,16 @@ mod tests {
         }
       }]
     }"#;
+
+    #[test]
+    fn official_image_catalog_requires_identity_and_five_immutable_targets() {
+        let mut catalog: super::PluginCatalog = serde_json::from_str(CATALOG_JSON).unwrap();
+        catalog.apps[0].app_id = "com.attson.image".into();
+        assert!(
+            super::validate_catalog(&catalog).is_err(),
+            "official Image entry must reject Codec identity, key, permissions, targets and URLs"
+        );
+    }
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[
@@ -1558,6 +1619,44 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "CATALOG_PERMISSION_UNKNOWN");
+    }
+
+    #[test]
+    fn image_and_shortcut_package_permissions_require_host_api_two_in_catalog() {
+        for permission in [
+            "host.image.process",
+            "host.image.capture",
+            "host.ui.shortcuts",
+        ] {
+            for major in [1, 2] {
+                let mut catalog: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+                catalog["apps"][0]["channels"]["stable"]["hostApi"] =
+                    serde_json::json!({"min":format!("{major}.0.0"),"max":format!("{major}.x")});
+                catalog["apps"][0]["channels"]["stable"]["permissions"] =
+                    serde_json::json!(["host.ui.auxiliary", permission]);
+                let signature = sign_value(&catalog);
+                let result = CatalogVerifier::from_base64(ROOT_PUBLIC_KEY)
+                    .unwrap()
+                    .verify(
+                        ROOT_JSON,
+                        ROOT_SIGNATURE,
+                        &catalog.to_string(),
+                        &signature,
+                        Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap(),
+                        0,
+                        0,
+                        true,
+                    );
+                if major == 2 {
+                    assert!(
+                        result.is_ok(),
+                        "Host API 2 must accept {permission}: {result:?}"
+                    );
+                } else {
+                    assert_eq!(result.unwrap_err().code, "CATALOG_PERMISSION_UNKNOWN");
+                }
+            }
+        }
     }
 
     #[test]

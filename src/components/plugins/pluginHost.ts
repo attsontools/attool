@@ -1,3 +1,4 @@
+import { imagePermission, validImageParams, validImageMainActivation, validImageSelection, publicImageResult, publicImageEvent, imageErrorCode } from './imageContract';
 import type { InstalledPlugin } from './types';
 import {
   AppActivationError,
@@ -110,6 +111,9 @@ export interface HostSelectedPath {
   name: string;
 }
 
+export interface HostUiSize { width: number; height: number }
+export interface HostUiInputRegion extends HostUiSize { x: number; y: number }
+
 export interface HostUiOpenRequest {
   windowId: string;
   payload: unknown;
@@ -141,9 +145,17 @@ type SessionOptions = {
   copyText?(text: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
   requestNativeService?(method: string, params: unknown): Promise<unknown>;
+  pickImageSelection?(kind: 'files' | 'directory' | 'save', params: unknown): Promise<unknown>;
+  frameOrigin?: string;
+  shortcutState?(): Promise<unknown>;
+  resolveResource?(resourceId: string): Promise<unknown>;
+  releaseResource?(resourceId: string): Promise<unknown>;
   activateApp?(request: AppActivationRequest): AcceptedAppActivation | Promise<AcceptedAppActivation>;
   openAuxiliaryWindow?(input: HostUiOpenRequest): Promise<unknown>;
   closeAuxiliaryWindow?(): Promise<void>;
+  resizeAuxiliaryWindow?(size: HostUiSize): Promise<unknown>;
+  startAuxiliaryDrag?(): Promise<void>;
+  setAuxiliaryInputRegion?(region: HostUiInputRegion | null): Promise<void>;
   onHandshake?(): void;
   maxMessageBytes?: number;
 };
@@ -160,11 +172,14 @@ class RpcDispatchError extends Error {
 
 export function createPluginHostSession(options: SessionOptions): PluginHostSession {
   const apiVersion: ApiVersion = options.app.nativeService ? '2.0' : '1.0';
-  const maxMessageBytes = options.maxMessageBytes
-    ?? (apiVersion === '2.0' ? HTTP_MAX_MESSAGE_BYTES : LEGACY_MAX_MESSAGE_BYTES);
+  const maxMessageBytes = options.app.appId === 'com.attson.image'
+    ? Math.min(options.maxMessageBytes ?? 2 * 1024 * 1024, 2 * 1024 * 1024)
+    : options.maxMessageBytes ?? (apiVersion === '2.0' ? HTTP_MAX_MESSAGE_BYTES : LEGACY_MAX_MESSAGE_BYTES);
   const sessionId = options.sessionId ?? crypto.randomUUID();
   const correlationId = options.correlationId ?? crypto.randomUUID();
   const cancelled = new Set<string>();
+  const pendingImageRequests = new Set<string>();
+  const releasedImageResources = new Set<string>();
   const selectedFiles = new Map<string, string>();
   const templateSelections = new Map<
     string,
@@ -173,6 +188,7 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
   const consumedTemplateTokens = new Set<string>();
   let handshaken = false;
   let terminated = false;
+  let pinActivationRevision = 0;
 
   function post(message: HostRpcMessage) {
     if (terminated) return;
@@ -182,6 +198,10 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
   }
 
   function success(id: string, result: unknown) {
+    if (options.app.appId === 'com.attson.image' && hasReleasedImageResource(result)) {
+      failure(id, new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid'));
+      return;
+    }
     const message: RpcSuccess = {
       jsonrpc: '2.0',
       id,
@@ -400,9 +420,72 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
           throw reason;
         }
       }
+      case 'host.shortcuts.getState': {
+        requirePermission('host.ui.shortcuts');
+        requirePermission('host.ui.auxiliary');
+        exactRecord(request.params, [], 'params');
+        if (!options.app.enabled || options.app.nativeService?.lifecycle !== 'background' || !options.shortcutState) {
+          throw new RpcDispatchError('HOST_SHORTCUT_UNAVAILABLE', 'Shortcut registration is unavailable');
+        }
+        try {
+          const state = exactRecord(await options.shortcutState(), ['available', 'unavailableReason', 'registrationError', 'entries'], 'state');
+          if (typeof state.available !== 'boolean' || !Array.isArray(state.entries) || state.entries.length > 2
+            || (state.unavailableReason !== null && state.unavailableReason !== 'Global shortcuts are unavailable in this Wayland session')
+            || (state.registrationError !== null && !['HOST_SHORTCUT_INVALID', 'HOST_SHORTCUT_REGISTRATION_FAILED', 'HOST_SHORTCUT_ROLLBACK_FAILED', 'HOST_SHORTCUT_UNREGISTER_FAILED'].includes(String(state.registrationError)))) {
+            throw new Error('invalid shortcut state');
+          }
+          for (const value of state.entries) {
+            const entry = exactRecord(value, ['id', 'windowId', 'systemShortcutCommand'], 'entry');
+            if (typeof entry.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(entry.id)
+              || typeof entry.windowId !== 'string' || !Object.prototype.hasOwnProperty.call(options.app.windows, entry.windowId)
+              || (entry.systemShortcutCommand !== null && entry.systemShortcutCommand !== `attool --plugin-window ${options.app.appId}/${entry.windowId}`)) {
+              throw new Error('invalid shortcut target');
+            }
+          }
+          return state;
+        } catch {
+          throw new RpcDispatchError('HOST_SHORTCUT_UNAVAILABLE', 'Shortcut registration is unavailable');
+        }
+      }
+      case 'host.resources.resolve':
+      case 'host.resources.release': {
+        if (options.app.appId !== 'com.attson.image' || !options.app.enabled || !options.app.nativeService
+          || !options.app.permissions.some((p) => p === 'host.image.process' || p === 'host.image.capture')) {
+          throw new RpcDispatchError('HOST_PERMISSION_DENIED', 'Frame resource permission is not granted', -32003);
+        }
+        const params = exactRecord(request.params, ['resourceId'], 'params');
+        const id = requiredString(params.resourceId, 'resourceId', 128);
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw invalidParams('resourceId');
+        const resolve = request.method === 'host.resources.resolve';
+        if (resolve && (terminated || releasedImageResources.has(id))) throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
+        if (!resolve) releasedImageResources.add(id);
+        const operation = resolve ? options.resolveResource : options.releaseResource;
+        if (!operation) throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
+        try {
+          const result = await operation(id);
+          if (!resolve) return { released: true };
+          if (terminated || releasedImageResources.has(id)) {
+            await options.releaseResource?.(id);
+            throw new Error('released resource');
+          }
+          const resource = exactRecord(result, ['resourceId', 'url', 'mime', 'byteLength', 'width', 'height'], 'resource');
+          if (resource.resourceId !== id || typeof resource.url !== 'string'
+            || !/^http:\/\/127\.0\.0\.1:\d+\/[a-zA-Z0-9/_-]+\/__host_resources\/[a-zA-Z0-9_-]+$/.test(resource.url)
+            || !['image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'video/webm'].includes(String(resource.mime))
+            || new URL(resource.url).origin !== options.frameOrigin
+            || !Number.isSafeInteger(resource.byteLength) || Number(resource.byteLength) <= 0
+            || Number(resource.byteLength) > (String(resource.mime).startsWith('video/') ? 4 * 1024 ** 3 : 50 * 1024 ** 2)
+            || !validResourceDimensions(resource.width, resource.height)) {
+            throw new Error('invalid resource');
+          }
+          return resource;
+        } catch {
+          throw new RpcDispatchError('HOST_RESOURCE_INVALID', 'Frame resource is unavailable or invalid');
+        }
+      }
       case 'host.ui.open': {
         requirePermission('host.ui.auxiliary');
-        const params = asRecord(request.params);
+        const params = exactRecord(request.params, ['windowId', 'payload'], 'params');
         const windowId = requiredString(params.windowId, 'windowId', 64);
         if (!Object.prototype.hasOwnProperty.call(options.app.windows, windowId)) {
           throw new RpcDispatchError(
@@ -421,13 +504,46 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
             -32002
           );
         }
+        if (options.app.appId === 'com.attson.image' && !validImageMainActivation(windowId, payload)) throw imageInvalid();
         if (!options.openAuxiliaryWindow) {
           throw new RpcDispatchError('HOST_UI_UNAVAILABLE', 'Auxiliary windows are unavailable');
         }
         return options.openAuxiliaryWindow({ windowId, payload });
       }
+      case 'host.ui.resize': {
+        requireAuxiliaryPresentation('floatingPin');
+        const params = exactRecord(request.params, ['width', 'height'], 'params');
+        const size = { width: boundedNumber(params.width, 1, 4096), height: boundedNumber(params.height, 1, 4096) };
+        if (!options.resizeAuxiliaryWindow) throw uiUnavailable();
+        return options.resizeAuxiliaryWindow(size);
+      }
+      case 'host.ui.startDrag': {
+        requireAuxiliaryPresentation('floatingPin');
+        exactRecord(request.params, [], 'params');
+        if (!options.startAuxiliaryDrag) throw uiUnavailable();
+        await options.startAuxiliaryDrag();
+        return { started: true };
+      }
+      case 'host.ui.setInputRegion': {
+        requireAuxiliaryPresentation('fullscreenOverlay');
+        const params = exactRecord(request.params, ['region'], 'params');
+        let region: HostUiInputRegion | null = null;
+        if (params.region !== null) {
+          const value = exactRecord(params.region, ['x', 'y', 'width', 'height'], 'region');
+          region = {
+            x: boundedNumber(value.x, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+            y: boundedNumber(value.y, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
+            width: boundedNumber(value.width, 0, Number.MAX_SAFE_INTEGER),
+            height: boundedNumber(value.height, 0, Number.MAX_SAFE_INTEGER)
+          };
+        }
+        if (!options.setAuxiliaryInputRegion) throw uiUnavailable();
+        await options.setAuxiliaryInputRegion(region);
+        return { updated: true };
+      }
       case 'host.ui.close': {
         requirePermission('host.ui.auxiliary');
+        exactRecord(request.params, [], 'params');
         if (!options.windowId || !options.closeAuxiliaryWindow) {
           throw new RpcDispatchError(
             'HOST_UI_UNAVAILABLE',
@@ -436,6 +552,41 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         }
         await options.closeAuxiliaryWindow();
         return { closed: true };
+      }
+      case 'host.image.pickFiles':
+      case 'host.image.pickDirectory':
+      case 'host.image.pickSavePath': {
+        requireImageApp();
+        const kind = request.method === 'host.image.pickFiles' ? 'files' : request.method === 'host.image.pickDirectory' ? 'directory' : 'save';
+        if (kind !== 'save') requirePermission('host.image.process');
+        if (kind === 'files') {
+          const params = exactRecord(request.params, ['multiple'], 'params');
+          if (typeof params.multiple !== 'boolean') throw imageInvalid();
+        } else if (kind === 'save') {
+          const params = exactRecord(request.params, ['suggestedName'], 'params');
+          const name = requiredString(params.suggestedName, 'suggestedName', 255);
+          if (/[\\/]/.test(name) || name === '.' || name === '..') throw imageInvalid();
+        } else exactRecord(request.params, [], 'params');
+        if (!options.pickImageSelection) throw imageInvalid();
+        try {
+          const result = await options.pickImageSelection(kind, request.params);
+          if (!validImageSelection(kind, result)) throw new Error('IMAGE_SERVICE_RESPONSE_INVALID');
+          return result;
+        } catch (error) { throw new RpcDispatchError(imageErrorCode(error), 'Image service operation failed'); }
+      }
+      case 'host.image.process':
+      case 'host.image.capture': {
+        requireImageApp();
+        requirePermission(request.method);
+        const params = exactRecord(request.params, ['method', 'params'], 'params');
+        const method = typeof params.method === 'string' ? params.method : '';
+        if (imagePermission(method) !== request.method) throw new RpcDispatchError('HOST_IMAGE_METHOD_DENIED', 'Image service method is not allowed', -32003);
+        if (!validImageParams(method, params.params)) throw imageInvalid();
+        if (!options.requestNativeService) throw new RpcDispatchError('IMAGE_SERVICE_NOT_CONNECTED', 'Image service is unavailable');
+        try {
+          const result = await options.requestNativeService(method, params.params);
+          return await publicImageResult(method, result, resolveImageResource);
+        } catch (error) { throw new RpcDispatchError(imageErrorCode(error), 'Image service operation failed'); }
       }
       case 'host.clipboard.history':
         return dispatchClipboardRequest(request);
@@ -605,6 +756,13 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     }
   }
 
+  function requireAuxiliaryPresentation(presentation: 'floatingPin' | 'fullscreenOverlay') {
+    requirePermission('host.ui.auxiliary');
+    if (!options.windowId || options.app.windows[options.windowId]?.presentation !== presentation) {
+      throw uiUnavailable();
+    }
+  }
+
   async function dispatchVideoRequest(request: RpcRequest) {
     requirePermission('host.video.extract');
     if (!options.requestNativeService) {
@@ -641,8 +799,60 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     }
   }
 
+  function imageInvalid() { return new RpcDispatchError('IMAGE_INVALID_PARAMS', 'Invalid image request parameters', -32602); }
+  function requireImageApp() {
+    if (options.app.appId !== 'com.attson.image' || !options.app.enabled || !options.app.nativeService
+      || options.app.nativeService.lifecycle !== 'background'
+      || !options.app.permissions.some(permission => permission === 'host.image.process' || permission === 'host.image.capture')) {
+      throw new RpcDispatchError('HOST_PERMISSION_DENIED', 'Image service permission is not granted', -32003);
+    }
+  }
+  async function resolveImageResource(resourceId: string): Promise<unknown> {
+    return dispatch({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, id: '', method: 'host.resources.resolve', params: { resourceId } }, () => {});
+  }
+
+  function hasReleasedImageResource(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const object = value as Record<string, unknown>;
+    return typeof object.resourceId === 'string' && releasedImageResources.has(object.resourceId)
+      || Object.values(object).some(hasReleasedImageResource);
+  }
+
+  async function forwardImageEvent(event: Record<string, unknown>) {
+    try {
+      let params: unknown = event;
+      if (event.type === 'image.resource.release') {
+        await dispatch({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, id: '', method: 'host.resources.release', params: { resourceId: event.resourceId } }, () => {});
+      } else if (event.type === 'image.recording.completed') {
+        const { type, ...resource } = event;
+        params = { type, ...await publicImageResult('image.recording.stop', resource, resolveImageResource) as Record<string, unknown> };
+      }
+      if (event.type !== 'image.resource.release' && hasReleasedImageResource(params)) return;
+      post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.image.event', params });
+    } catch { /* An unavailable or revoked resource must not reach the destination. */ }
+  }
+
+  async function forwardImagePin(payload: unknown, revision: number) {
+    try {
+      const input = exactRecord(payload, ['resourceId'], 'payload');
+      const frame = await resolveImageResource(requiredString(input.resourceId, 'resourceId', 128)) as Record<string, unknown>;
+      if (typeof frame.mime !== 'string' || !frame.mime.startsWith('image/')) return;
+      const { resourceId, url, ...metadata } = frame;
+      const resource = { resourceId, ...metadata, resourceUrl: url };
+      if (revision !== pinActivationRevision || releasedImageResources.has(String(resourceId))) return;
+      post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.ui.activated', params: { windowId: 'pin', payload: resource } });
+    } catch { /* Pin activations require a live image in this frame. */ }
+  }
+
   function notifyNativeServiceEvent(event: unknown) {
     if (!handshaken || terminated || apiVersion !== '2.0') return;
+    if (options.app.appId === 'com.attson.image') {
+      const clean = publicImageEvent(event) as Record<string, unknown> | null;
+      if (!clean || !options.app.enabled) return;
+      if (clean.type !== 'image.resource.release' && !options.app.permissions.includes('host.image.capture')) return;
+      void forwardImageEvent(clean);
+      return;
+    }
     const method = nativeServiceEventMethod(event, options.app.permissions);
     if (!method) return;
     const params = method === 'host.clipboard.historyChanged'
@@ -688,10 +898,18 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     }
     if (!('id' in message)) {
       if (message.method === '$/cancelRequest') {
+        if (options.app.appId === 'com.attson.image' && (!message.params || typeof message.params !== 'object' || Array.isArray(message.params) || Object.keys(message.params).length !== 1 || !Object.hasOwn(message.params, 'id'))) return;
         const id = asRecord(message.params).id;
-        if (typeof id === 'string') cancelled.add(id);
+        if (typeof id === 'string' && (options.app.appId !== 'com.attson.image' || pendingImageRequests.has(id))) cancelled.add(id);
       }
       return;
+    }
+    if (options.app.appId === 'com.attson.image') {
+      if (typeof message.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(message.id) || pendingImageRequests.has(message.id) || pendingImageRequests.size >= 64) {
+        failure(message.id, new RpcDispatchError('HOST_REQUEST_INVALID', 'Host API request is invalid', -32600));
+        return;
+      }
+      pendingImageRequests.add(message.id);
     }
     let acceptedActivation: AcceptedAppActivation | undefined;
     void dispatch(message, (activation) => {
@@ -715,7 +933,8 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
             ? reason
             : new RpcDispatchError('HOST_INTERNAL_ERROR', 'Host API request failed')
         );
-      });
+      })
+      .finally(() => pendingImageRequests.delete(message.id));
   };
   options.port.start();
 
@@ -736,6 +955,10 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     notifyActivated(payload) {
       if (!handshaken || terminated || !options.windowId) return;
       if (messageBytes(payload) > AUXILIARY_PAYLOAD_MAX_BYTES) return;
+      if (options.app.appId === 'com.attson.image' && options.windowId === 'pin') {
+        if (options.app.enabled && options.app.permissions.includes('host.image.capture')) void forwardImagePin(payload, ++pinActivationRevision);
+        return;
+      }
       post({
         jsonrpc: '2.0',
         apiVersion,
@@ -759,6 +982,7 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       if (terminated) return;
       terminated = true;
       cancelled.clear();
+      pendingImageRequests.clear();
       selectedFiles.clear();
       templateSelections.clear();
       consumedTemplateTokens.clear();
@@ -780,6 +1004,14 @@ function validateClipboardParams(method: string, value: unknown): unknown {
     throw invalidParams('params.limit');
   }
   return params;
+}
+
+function validResourceDimensions(width: unknown, height: unknown): boolean {
+  if (width === undefined && height === undefined) return true;
+  if (width === 0 && height === 0) return true;
+  return Number.isInteger(width) && Number.isInteger(height)
+    && Number(width) > 0 && Number(height) > 0 && Number(width) <= 32768 && Number(height) <= 32768
+    && Number(width) * Number(height) <= 100_000_000;
 }
 
 function assertClipboardResult(method: string, value: unknown) {
@@ -1056,6 +1288,13 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function exactRecord(value: unknown, fields: readonly string[], field: string) {
+  const record = asRecord(value);
+  const allowed = new Set(fields);
+  if (Object.keys(record).some((key) => !allowed.has(key))) throw invalidParams(field);
+  return record;
+}
+
 function requiredString(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throw invalidParams(field);
@@ -1138,4 +1377,12 @@ function templateServiceError(reason: unknown) {
     }
   }
   return new RpcDispatchError('NATIVE_SERVICE_REQUEST_FAILED', 'Template service request failed');
+}
+function uiUnavailable() {
+  return new RpcDispatchError('HOST_UI_UNAVAILABLE', 'Control is unavailable for the current auxiliary window');
+}
+
+function boundedNumber(value: unknown, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw invalidParams('geometry');
+  return value;
 }

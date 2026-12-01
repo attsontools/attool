@@ -480,6 +480,7 @@ pub fn run() {
             let plugin_runtime = plugin::commands::PluginRuntime::p0(plugin_store.clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(plugin_runtime);
+            app.manage(plugin::shortcuts::ShortcutRuntime::default());
             app.manage(plugin::auxiliary_window::AuxiliaryWindowRuntime::new(
                 plugin_store.clone(),
             ));
@@ -598,6 +599,9 @@ pub fn run() {
             plugin::commands::plugin_read_entry_html,
             plugin::commands::plugin_read_probe_entry_html,
             plugin::commands::plugin_create_frame_session,
+            plugin::commands::plugin_resolve_frame_resource,
+            plugin::commands::plugin_release_frame_resource,
+            plugin::shortcuts::plugin_shortcut_state,
             plugin::commands::plugin_create_probe_frame_session,
             plugin::commands::plugin_revoke_frame_session,
             plugin::commands::plugin_list_history,
@@ -615,12 +619,15 @@ pub fn run() {
             plugin::commands::plugin_confirm_plugin_launch,
             plugin::commands::plugin_rollback_plugin_launch,
             plugin::auxiliary_window::plugin_open_auxiliary_window,
+            plugin::auxiliary_window::plugin_auxiliary_control,
             plugin::auxiliary_window::plugin_get_auxiliary_activation,
             plugin::auxiliary_window::plugin_ack_auxiliary_activation,
             plugin::http_service::plugin_connect_native_service,
             plugin::http_service::plugin_disconnect_native_service,
             plugin::http_service::plugin_list_native_service_statuses,
             plugin::http_service::plugin_native_service_request,
+            plugin::http_service::plugin_image_request,
+            plugin::http_service::plugin_image_select,
             ecommerce::commands::import_psd_template,
             ecommerce::commands::list_ecommerce_templates,
             ecommerce::commands::load_ecommerce_template,
@@ -656,6 +663,25 @@ pub fn run() {
             network::commands::check_ports,
             network::commands::resolve_dns
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AT Tool");
+        .build(tauri::generate_context!())
+        .expect("error while building AT Tool")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if let Some(runtime) =
+                    app.try_state::<plugin::auxiliary_window::AuxiliaryWindowRuntime>()
+                {
+                    if !runtime.shutdown.is_complete() {
+                        api.prevent_exit();
+                        if runtime.shutdown.begin() {
+                            let runtime = runtime.inner().clone();
+                            let app = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                runtime.close_all(&app);
+                                app.exit(code.unwrap_or(0));
+                            });
+                        }
+                    }
+                }
+            }
+        });
 }

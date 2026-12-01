@@ -232,7 +232,18 @@ impl PluginRuntime {
         dev_ui_roots: HashMap<String, PathBuf>,
     ) -> Result<Self, String> {
         let mut runtime = Self::p0(store)?;
-        runtime.dev_ui_roots = Arc::new(dev_ui_roots);
+        runtime.dev_ui_roots = Arc::new(
+            dev_ui_roots
+                .into_iter()
+                .map(|(app_id, root)| {
+                    fs::canonicalize(root)
+                        .map(|root| (app_id, root))
+                        .map_err(|error| {
+                            format!("cannot resolve plugin development UI root: {error}")
+                        })
+                })
+                .collect::<Result<HashMap<_, _>, _>>()?,
+        );
         Ok(runtime)
     }
 
@@ -379,7 +390,7 @@ impl PluginRuntime {
         app_id: String,
         entry: Option<String>,
     ) -> Result<FrameSessionDescriptor, PluginCommandError> {
-        let entry = {
+        let (entry, version) = {
             let store = self.store.lock().map_err(|_| {
                 PluginCommandError::new("PLUGIN_STORE_LOCK_FAILED", "Plugin store lock failed")
             })?;
@@ -398,12 +409,20 @@ impl PluginRuntime {
                     "Plugin UI entry is not declared as a signed window",
                 ));
             }
-            entry
+            if !plugin.enabled {
+                return Err(PluginCommandError::new(
+                    "PLUGIN_DISABLED",
+                    "Application is disabled",
+                ));
+            }
+            (entry, plugin.version)
         };
         let runtime = self.clone();
+        let frame_app_id = app_id.clone();
         let reader: FrameAssetReader =
             Arc::new(move |relative| runtime.read_asset(&app_id, relative));
-        self.frame_sessions.start(&entry, reader)
+        self.frame_sessions
+            .start_scoped(&frame_app_id, &version, &entry, reader)
     }
 
     fn create_probe_frame_session(
@@ -442,7 +461,15 @@ impl PluginRuntime {
         self.frame_sessions.start(&entry, reader)
     }
 
-    fn revoke_frame_session(&self, session_id: &str) {
+    pub(super) fn revoke_app_resources(&self, app_id: &str) {
+        self.frame_sessions.revoke_app_resources(app_id);
+    }
+    pub(super) fn release_app_resource(&self, app_id: &str, resource_id: &str) {
+        self.frame_sessions
+            .release_app_resource(app_id, resource_id);
+    }
+
+    pub(super) fn revoke_frame_session(&self, session_id: &str) {
         self.frame_sessions.revoke(session_id);
     }
 
@@ -1322,11 +1349,115 @@ pub async fn plugin_create_frame_session(
     app_id: String,
     entry: Option<String>,
     runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    app: AppHandle,
+    window: tauri::WebviewWindow,
 ) -> Result<FrameSessionDescriptor, PluginCommandError> {
     let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runtime.create_frame_session(app_id, entry))
+    let request = auxiliary.begin_frame(&app_id, &window)?;
+    let (entry, main_entry) = {
+        let store = runtime.store.lock().map_err(|_| {
+            PluginCommandError::new("PLUGIN_STORE_LOCK_FAILED", "Plugin store lock failed")
+        })?;
+        let plugin = store
+            .list()?
+            .into_iter()
+            .find(|plugin| plugin.app_id == app_id && plugin.enabled)
+            .ok_or_else(|| {
+                PluginCommandError::new("PLUGIN_NOT_FOUND", "Enabled application was not found")
+            })?;
+        (entry.unwrap_or_else(|| plugin.entry.clone()), plugin.entry)
+    };
+    let frame_app_id = app_id.clone();
+    let frame_entry = entry.clone();
+    let frame_runtime = runtime.clone();
+    let created = tauri::async_runtime::spawn_blocking(move || {
+        frame_runtime.create_frame_session(frame_app_id, Some(frame_entry))
+    })
+    .await
+    .map_err(join_error)??;
+    if let Err(error) = auxiliary.bind_frame(
+        &app,
+        &request,
+        &created.session_id,
+        &app_id,
+        window.label(),
+        &entry,
+        &main_entry,
+    ) {
+        runtime.revoke_frame_session(&created.session_id);
+        return Err(PluginCommandError::new(error.code, error.message));
+    }
+    Ok(created)
+}
+
+#[tauri::command]
+pub async fn plugin_resolve_frame_resource(
+    app_id: String,
+    session_id: String,
+    resource_id: String,
+    runtime: State<'_, PluginRuntime>,
+    native_services: State<'_, NativeServiceRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+) -> Result<super::frame_resource::PublicFrameResource, PluginCommandError> {
+    let invalid = super::frame_resource::invalid_resource;
+    auxiliary
+        .authorize_frame_app(&session_id, window.label(), &app_id)
+        .map_err(|_| invalid())?;
+    let revision = runtime
+        .frame_sessions
+        .resource_revision(&session_id, &app_id)?;
+    let (plugin, _, resource) = native_services
+        .resource_descriptor(&app_id, &resource_id)
         .await
-        .map_err(join_error)?
+        .map_err(|_| invalid())?;
+    auxiliary
+        .authorize_frame_app(&session_id, window.label(), &app_id)
+        .map_err(|_| invalid())?;
+    runtime.frame_sessions.register_resource(
+        &session_id,
+        &app_id,
+        &plugin.version,
+        resource,
+        revision,
+    )
+}
+
+#[tauri::command]
+pub async fn plugin_release_frame_resource(
+    app_id: String,
+    session_id: String,
+    resource_id: String,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+) -> Result<(), PluginCommandError> {
+    let invalid = super::frame_resource::invalid_resource;
+    auxiliary
+        .authorize_frame_app(&session_id, window.label(), &app_id)
+        .map_err(|_| invalid())?;
+    if app_id != "com.attson.image" || !super::frame_resource::valid_id(&resource_id) {
+        return Err(invalid());
+    }
+    let plugin = runtime
+        .store
+        .lock()
+        .map_err(|_| invalid())?
+        .list()
+        .map_err(|_| invalid())?
+        .into_iter()
+        .find(|p| {
+            p.app_id == app_id
+                && p.enabled
+                && p.permissions
+                    .iter()
+                    .any(|v| matches!(v.as_str(), "host.image.process" | "host.image.capture"))
+        })
+        .ok_or_else(invalid)?;
+    runtime
+        .frame_sessions
+        .release_resource(&session_id, &app_id, &plugin.version, &resource_id)
 }
 
 #[tauri::command]
@@ -1347,11 +1478,28 @@ pub async fn plugin_create_probe_frame_session(
 pub async fn plugin_revoke_frame_session(
     session_id: String,
     runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    app: AppHandle,
+    window: tauri::WebviewWindow,
 ) -> Result<(), PluginCommandError> {
+    // Probe sessions have no window authority; only the main shell may revoke them.
+    let cleanup = auxiliary.revoke_frame(&app, &session_id, window.label());
+    if let Err(error) = &cleanup {
+        if error.code == "HOST_UI_SESSION_INVALID" && window.label() != "main" {
+            return Err(PluginCommandError::new(
+                error.code.clone(),
+                error.message.clone(),
+            ));
+        }
+    }
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || runtime.revoke_frame_session(&session_id))
         .await
-        .map_err(join_error)
+        .map_err(join_error)?;
+    match cleanup {
+        Err(error) if error.code != "HOST_UI_SESSION_INVALID" => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 #[tauri::command]
