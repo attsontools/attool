@@ -1171,6 +1171,13 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function exactRecord(value: unknown, fields: readonly string[], field: string) {
+  const record = asRecord(value);
+  const allowed = new Set(fields);
+  if (Object.keys(record).some((key) => !allowed.has(key))) throw invalidParams(field);
+  return record;
+}
+
 function requiredString(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throw invalidParams(field);
