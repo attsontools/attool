@@ -61,6 +61,30 @@ const NETWORK_DIAGNOSTIC_METHODS = new Set([
   'network.ports.check',
   'network.dns.resolve'
 ]);
+const AI_CHAT_METHODS = new Set([
+  'ai.providers.list',
+  'ai.providers.upsert',
+  'ai.providers.delete',
+  'ai.providers.models.fetch',
+  'ai.models.list',
+  'ai.models.upsert',
+  'ai.models.delete',
+  'ai.sessions.list',
+  'ai.sessions.create',
+  'ai.sessions.get',
+  'ai.sessions.update',
+  'ai.sessions.delete',
+  'ai.messages.send',
+  'ai.messages.cancel',
+  'ai.messages.retry',
+  'ai.sessions.export',
+  'ai.config.export',
+  'ai.config.import',
+  'ai.attachments.import'
+]);
+const AI_MAX_PARAMS_BYTES = 2 * 1024 * 1024;
+const AI_MAX_DELTA_BYTES = 64 * 1024;
+const AI_MAX_ERROR_BYTES = 2 * 1024;
 
 type RpcBase = {
   jsonrpc: '2.0';
@@ -120,6 +144,9 @@ export interface HostSelectedPath {
 
 export interface HostUiSize { width: number; height: number }
 export interface HostUiInputRegion extends HostUiSize { x: number; y: number }
+export interface HostAiAttachment extends HostSelectedPath {
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+}
 
 export interface HostUiOpenRequest {
   windowId: string;
@@ -149,6 +176,7 @@ type SessionOptions = {
   pickDirectory?(defaultPath?: string): Promise<string | null>;
   pickTemplateFiles?(input: HostTemplateFilePickRequest): Promise<HostSelectedPath[] | null>;
   pickTemplateDirectory?(): Promise<HostSelectedPath | null>;
+  pickAiAttachment?(): Promise<HostAiAttachment | null>;
   copyText?(text: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
   requestNativeService?(method: string, params: unknown): Promise<unknown>;
@@ -193,6 +221,8 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     HostSelectedPath & { kind: HostTemplateFilePickRequest['kind'] | 'directory' }
   >();
   const consumedTemplateTokens = new Set<string>();
+  const aiAttachments = new Map<string, HostAiAttachment>();
+  const consumedAiAttachmentTokens = new Set<string>();
   let handshaken = false;
   let terminated = false;
   let pinActivationRevision = 0;
@@ -652,6 +682,35 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         return dispatchVideoRequest(request);
       case 'host.network.diagnostics':
         return dispatchNetworkRequest(request);
+      case 'host.ai.pickAttachment': {
+        requirePermission('host.ai.chat');
+        exactRecord(request.params, [], 'params');
+        if (!options.pickAiAttachment) {
+          throw new RpcDispatchError(
+            'HOST_AI_ATTACHMENT_PICK_UNAVAILABLE',
+            'AI attachment selection is unavailable'
+          );
+        }
+        const selected = await options.pickAiAttachment();
+        if (!selected) return { cancelled: true };
+        if (
+          !isAiImageMime(selected.mime)
+          || !aiAttachmentMatchesMime(selected.path, selected.mime)
+          || selected.name.length === 0
+          || selected.name.length > 256
+        ) {
+          throw new RpcDispatchError(
+            'HOST_AI_ATTACHMENT_TYPE_INVALID',
+            'Selected AI attachment type is not allowed',
+            -32003
+          );
+        }
+        const token = `host-ai-attachment:${crypto.randomUUID()}`;
+        aiAttachments.set(token, selected);
+        return { cancelled: false, token, name: selected.name, mime: selected.mime };
+      }
+      case 'host.ai.chat':
+        return dispatchAiRequest(request);
       default:
         throw new RpcDispatchError('HOST_METHOD_NOT_FOUND', 'Host API method was not found', -32601);
     }
@@ -872,6 +931,59 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       return await options.requestNativeService(method, serviceParams);
     } catch (reason) {
       throw networkServiceError(reason);
+    }
+  }
+
+  async function dispatchAiRequest(request: RpcRequest) {
+    requirePermission('host.ai.chat');
+    if (!options.requestNativeService) {
+      throw new RpcDispatchError('NATIVE_SERVICE_NOT_CONNECTED', 'Native service is unavailable');
+    }
+    const params = exactRecord(request.params, ['method', 'params'], 'params');
+    const method = requiredString(params.method, 'method', 128);
+    if (!AI_CHAT_METHODS.has(method)) {
+      throw new RpcDispatchError(
+        'HOST_AI_METHOD_DENIED',
+        'AI service method is not allowed for host.ai.chat',
+        -32003
+      );
+    }
+    if (!Object.prototype.hasOwnProperty.call(params, 'params')) throw invalidParams('params');
+    let serviceParams: unknown = asRecord(params.params);
+    if (messageBytes(serviceParams) > AI_MAX_PARAMS_BYTES) throw invalidParams('params');
+    if (method === 'ai.attachments.import') {
+      const attachment = exactRecord(serviceParams, ['token', 'name', 'mime'], 'params');
+      const token = requiredString(attachment.token, 'params.token', 256);
+      if (consumedAiAttachmentTokens.has(token)) {
+        throw new RpcDispatchError(
+          'HOST_AI_ATTACHMENT_TOKEN_USED',
+          'AI attachment token has already been consumed',
+          -32003
+        );
+      }
+      const selected = aiAttachments.get(token);
+      if (!selected) {
+        throw new RpcDispatchError(
+          'HOST_AI_ATTACHMENT_TOKEN_REQUIRED',
+          'AI attachments must be selected through the host',
+          -32003
+        );
+      }
+      if (attachment.name !== selected.name || attachment.mime !== selected.mime) {
+        throw invalidParams('params');
+      }
+      aiAttachments.delete(token);
+      consumedAiAttachmentTokens.add(token);
+      serviceParams = {
+        sourcePath: selected.path,
+        name: selected.name,
+        mime: selected.mime
+      };
+    }
+    try {
+      return await options.requestNativeService(method, serviceParams);
+    } catch (reason) {
+      throw aiServiceError(reason);
     }
   }
 
@@ -1269,7 +1381,73 @@ function nativeServiceEventMethod(event: unknown, permissions: string[]): string
   ) {
     return 'host.clipboard.historyChanged';
   }
+  if (permissions.includes('host.ai.chat') && isAiMessageEvent(payload)) {
+    return 'host.ai.messageEvent';
+  }
   return null;
+}
+
+function isAiMessageEvent(payload: Record<string, unknown>) {
+  if (
+    !isBoundedText(payload.sessionId, 128)
+    || !isBoundedText(payload.messageId, 128)
+    || !Number.isSafeInteger(payload.sequence)
+    || Number(payload.sequence) < 1
+  ) return false;
+  if (payload.type === 'ai.message.delta') {
+    return hasExactFields(payload, ['type', 'sessionId', 'messageId', 'sequence', 'text'])
+      && typeof payload.text === 'string'
+      && textBytes(payload.text) <= AI_MAX_DELTA_BYTES;
+  }
+  if (payload.type === 'ai.message.finished') {
+    return hasExactFields(payload, [
+      'type', 'sessionId', 'messageId', 'sequence', 'status',
+      'promptTokens', 'completionTokens', 'error'
+    ])
+      && typeof payload.status === 'string'
+      && ['done', 'error', 'cancelled'].includes(payload.status)
+      && isNonnegativeSafeInteger(payload.promptTokens)
+      && isNonnegativeSafeInteger(payload.completionTokens)
+      && (payload.status === 'error'
+        ? (
+          typeof payload.error === 'string'
+          && /^AI_[A-Z0-9_]{1,112}$/.test(payload.error)
+          && textBytes(payload.error) <= AI_MAX_ERROR_BYTES
+        )
+        : payload.error === null);
+  }
+  return false;
+}
+
+function hasExactFields(value: Record<string, unknown>, fields: readonly string[]) {
+  const expected = new Set(fields);
+  return Object.keys(value).length === expected.size
+    && Object.keys(value).every((field) => expected.has(field));
+}
+
+function isBoundedText(value: unknown, maximum: number) {
+  return typeof value === 'string' && value.length > 0 && [...value].length <= maximum;
+}
+
+function isNonnegativeSafeInteger(value: unknown) {
+  return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function textBytes(value: string) {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function isAiImageMime(value: unknown): value is HostAiAttachment['mime'] {
+  return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
+}
+
+function aiAttachmentMatchesMime(path: string, mime: HostAiAttachment['mime']) {
+  const extension = path.split('.').pop()?.toLowerCase();
+  return mime === 'image/png'
+    ? extension === 'png'
+    : mime === 'image/webp'
+      ? extension === 'webp'
+      : extension === 'jpg' || extension === 'jpeg';
 }
 
 function resolveSelectedFiles(value: unknown, selectedFiles: Map<string, string>): unknown {
@@ -1518,4 +1696,17 @@ function networkServiceError(reason: unknown) {
     'NATIVE_SERVICE_REQUEST_FAILED',
     'Network diagnostics request failed'
   );
+}
+
+function aiServiceError(reason: unknown) {
+  if (typeof reason === 'object' && reason !== null) {
+    const error = reason as { code?: unknown };
+    if (
+      typeof error.code === 'string'
+      && /^(?:AI|NATIVE_SERVICE)_[A-Z0-9_]{1,112}$/.test(error.code)
+    ) {
+      return new RpcDispatchError(error.code, 'AI service request failed');
+    }
+  }
+  return new RpcDispatchError('NATIVE_SERVICE_REQUEST_FAILED', 'AI service request failed');
 }

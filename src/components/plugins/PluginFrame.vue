@@ -9,6 +9,7 @@ import { NButton, NSpin, useMessage } from 'naive-ui';
 import type { ThemeName } from '../../composables/useTheme';
 import {
   createPluginHostSession,
+  type HostAiAttachment,
   type HostFileSaveRequest,
   type HostTemplateFilePickRequest,
   type HostUiOpenRequest,
@@ -155,6 +156,23 @@ async function pickTemplateDirectory() {
   return typeof path === 'string' ? { path, name: pathName(path) } : null;
 }
 
+async function pickAiAttachment(): Promise<HostAiAttachment | null> {
+  const path = await open({
+    multiple: false,
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+  });
+  if (!path || typeof path !== 'string') return null;
+  const extension = path.split('.').pop()?.toLowerCase();
+  const mime = extension === 'png'
+    ? 'image/png'
+    : extension === 'webp'
+      ? 'image/webp'
+      : extension === 'jpg' || extension === 'jpeg'
+        ? 'image/jpeg'
+        : null;
+  return mime ? { path, name: pathName(path), mime } : null;
+}
+
 function pathName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).pop() || 'file';
 }
@@ -252,6 +270,7 @@ function handleLoad() {
     pickDirectory: pickPluginDirectory,
     pickTemplateFiles,
     pickTemplateDirectory,
+    pickAiAttachment,
     copyText: writeText,
     openExternal,
     activateApp: props.activateApp,

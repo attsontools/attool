@@ -40,6 +40,7 @@ const clipboardPublisherKeyId = 'attson-clipboard-2026-01';
 const templatePublisherKeyId = 'attson-template-2026-01';
 const videoPublisherKeyId = 'attson-video-2026-01';
 const networkPublisherKeyId = 'attson-network-2026-01';
+const aiPublisherKeyId = 'attson-ai-2026-01';
 const codecApplication = await loadCatalogApplication('com.attson.codec');
 const textApplication = await loadCatalogApplication('com.attson.text');
 const httpApplication = await loadCatalogApplication('com.attson.http');
@@ -47,6 +48,19 @@ const aria2Application = await loadCatalogApplication('com.attson.aria2');
 const clipboardApplication = await loadCatalogApplication('com.attson.clipboard');
 const templateApplication = await loadCatalogApplication('com.attson.template');
 const videoApplication = await loadCatalogApplication('com.attson.video');
+const aiApplication = {
+  appId: 'com.attson.ai',
+  slug: 'ai',
+  repository: 'attsontools/atai',
+  artifactPrefix: 'AT.AI',
+  name: 'AI 助手',
+  description: 'OpenAI 兼容、Claude 与 Ollama 多模型对话',
+  publisherId: 'com.attson',
+  publisherKeySecret: 'ATAI_PUBLISHER_KEY_ID',
+  icon: 'chat',
+  hostApi: { min: '2.0.0', max: '2.x' },
+  permissions: ['host.theme.read', 'host.ai.chat']
+};
 
 const root = {
   schemaVersion: 1,
@@ -65,7 +79,8 @@ const root = {
       trustKey(clipboardPublisherKeyId),
       trustKey(templatePublisherKeyId),
       trustKey(videoPublisherKeyId),
-      trustKey(networkPublisherKeyId)
+      trustKey(networkPublisherKeyId),
+      trustKey(aiPublisherKeyId)
     ]
   }]
 };
@@ -349,6 +364,30 @@ describe('Catalog release generation', () => {
       release: networkRelease(),
       catalogKeyId,
       publisherKeyId: networkPublisherKeyId,
+      generatedAt,
+      expiresAt
+    });
+
+    assert.deepEqual(
+      catalog.apps.at(-1).channels.stable.artifacts.map(({ os, arch }) => `${os}/${arch}`),
+      ['linux/aarch64', 'linux/x86_64', 'macos/aarch64', 'macos/x86_64', 'windows/x86_64']
+    );
+  });
+
+  it('loads AI Host API 2.x release policy and its Publisher contract', async () => {
+    assert.deepEqual(await loadCatalogApplication('com.attson.ai'), aiApplication);
+    assert.deepEqual(await loadCatalogApplicationBySlug('ai'), aiApplication);
+  });
+
+  it('creates the AI release contract for all five supported targets', async () => {
+    const application = await loadCatalogApplication('com.attson.ai');
+    const catalog = createCatalog({
+      root,
+      previousCatalog,
+      application,
+      release: aiRelease(),
+      catalogKeyId,
+      publisherKeyId: aiPublisherKeyId,
       generatedAt,
       expiresAt
     });
@@ -1132,6 +1171,79 @@ describe('Catalog release generation', () => {
     }
   });
 
+  it('requires the signed background AI service and exact application payload', async () => {
+    const application = await loadCatalogApplication('com.attson.ai');
+    const directory = await mkdtemp(path.join(tmpdir(), 'attool-ai-catalog-test-'));
+    const publisherKeys = generateKeyPairSync('ed25519');
+    const packageRoot = structuredClone(root);
+    packageRoot.publishers[0].keys[8].publicKey = rawPublicKey(publisherKeys.publicKey);
+    const inspect = (packagePath) => inspectPluginPackage({
+      packagePath,
+      application,
+      root: packageRoot,
+      publishedAt: generatedAt,
+      expectedVersion: version,
+      expectedPublisherKeyId: aiPublisherKeyId
+    });
+    try {
+      const packagePath = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        { application, publisherKeyId: aiPublisherKeyId }
+      );
+      const inspected = await inspect(packagePath);
+      assert.equal(inspected.manifest.nativeService.entry, 'native/atai-service');
+      assert.equal(inspected.manifest.nativeService.lifecycle, 'background');
+      assert.deepEqual(Object.keys(inspected.manifest.files).sort(), [
+        'LICENSE',
+        'THIRD_PARTY_NOTICES.md',
+        'native/atai-service',
+        'ui/assets/app.js',
+        'ui/index.html'
+      ]);
+
+      const extraNative = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        {
+          application,
+          publisherKeyId: aiPublisherKeyId,
+          extraFile: 'native/model-runner'
+        }
+      );
+      await assert.rejects(() => inspect(extraNative), /AI package files/);
+
+      const wrongEntry = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        {
+          application,
+          publisherKeyId: aiPublisherKeyId,
+          serviceEntryOverride: 'native/athttp-service'
+        }
+      );
+      await assert.rejects(() => inspect(wrongEntry), /AI native service entry/);
+
+      const windowsPackage = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'windows',
+        'x86_64',
+        { application, publisherKeyId: aiPublisherKeyId }
+      );
+      const windows = await inspect(windowsPackage);
+      assert.equal(windows.manifest.nativeService.entry, 'native/atai-service.exe');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('prepares a Video Catalog release from five signed service and runtime packages', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'attool-video-release-test-'));
     const rootKeys = generateKeyPairSync('ed25519');
@@ -1573,6 +1685,33 @@ function networkArtifact(os, arch) {
   };
 }
 
+function aiRelease() {
+  return {
+    tagName,
+    publishedAt: '2026-11-11T00:00:00Z',
+    notes: 'AI production drill',
+    assets: [
+      aiArtifact('linux', 'aarch64'),
+      aiArtifact('linux', 'x86_64'),
+      aiArtifact('macos', 'aarch64'),
+      aiArtifact('macos', 'x86_64'),
+      aiArtifact('windows', 'x86_64')
+    ]
+  };
+}
+
+function aiArtifact(os, arch) {
+  const fileName = `AT.AI_${version}_${os}_${arch}.atpkg`;
+  return {
+    os,
+    arch,
+    fileName,
+    size: 4096,
+    sha256: 'd'.repeat(64),
+    url: `https://github.com/attsontools/atai/releases/download/${tagName}/${fileName}`
+  };
+}
+
 function rawPublicKey(publicKey) {
   const jwk = publicKey.export({ format: 'jwk' });
   return Buffer.from(jwk.x, 'base64url').toString('base64');
@@ -1612,7 +1751,9 @@ async function createPluginPackage(
             ? `atvideo-service${os === 'windows' ? '.exe' : ''}`
             : application.appId === 'com.attson.network'
               ? `atnetwork-service${os === 'windows' ? '.exe' : ''}`
-            : 'athttp-service';
+              : application.appId === 'com.attson.ai'
+                ? `atai-service${os === 'windows' ? '.exe' : ''}`
+                : 'athttp-service';
     await mkdir(native, { recursive: true });
     await writeFile(path.join(native, serviceName), service);
     files[`native/${serviceName}`] = createHash('sha256').update(service).digest('hex');
@@ -1626,7 +1767,9 @@ async function createPluginPackage(
       version,
       sha256: files[serviceEntry],
       protocolVersion: 1,
-      ...(application.appId === 'com.attson.clipboard' ? { lifecycle: 'background' } : {})
+      ...(['com.attson.clipboard', 'com.attson.ai'].includes(application.appId)
+        ? { lifecycle: 'background' }
+        : {})
     };
   }
   if (application.appId === 'com.attson.aria2') {
@@ -1695,6 +1838,19 @@ async function createPluginPackage(
     const payloads = {
       LICENSE: Buffer.from('AT Network license fixture'),
       'ui/assets/app.js': Buffer.from('console.log("network fixture")')
+    };
+    for (const [relative, bytes] of Object.entries(payloads)) {
+      if (relative === omitFile) continue;
+      await mkdir(path.dirname(path.join(stage, relative)), { recursive: true });
+      await writeFile(path.join(stage, relative), bytes);
+      files[relative] = createHash('sha256').update(bytes).digest('hex');
+    }
+  }
+  if (application.appId === 'com.attson.ai') {
+    const payloads = {
+      LICENSE: Buffer.from('AT AI license fixture'),
+      'THIRD_PARTY_NOTICES.md': Buffer.from('AT AI third-party notices fixture'),
+      'ui/assets/app.js': Buffer.from('console.log("ai fixture")')
     };
     for (const [relative, bytes] of Object.entries(payloads)) {
       if (relative === omitFile) continue;

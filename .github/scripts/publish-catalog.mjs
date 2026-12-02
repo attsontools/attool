@@ -501,6 +501,31 @@ function requireApplicationPackageLayout(application, manifest) {
     verifyImageManifest(manifest);
     return;
   }
+  if (application.appId === 'com.attson.ai') {
+    const windows = manifest.target.os === 'windows';
+    const serviceEntry = `native/atai-service${windows ? '.exe' : ''}`;
+    requireEqual(manifest.nativeService?.entry, serviceEntry, 'AI native service entry');
+    requireEqual(manifest.nativeService?.version, manifest.version, 'AI native service version');
+    requireEqual(manifest.nativeService?.protocolVersion, 1, 'AI native service protocol');
+    requireEqual(manifest.nativeService?.lifecycle, 'background', 'AI native service lifecycle');
+    const expectedFiles = [
+      'LICENSE',
+      'THIRD_PARTY_NOTICES.md',
+      serviceEntry,
+      'ui/index.html'
+    ].sort();
+    const actualFiles = Object.keys(manifest.files).sort();
+    const missingFiles = expectedFiles.filter((relative) => !manifest.files[relative]);
+    const unexpectedFiles = actualFiles.filter(
+      (relative) => !expectedFiles.includes(relative) && !relative.startsWith('ui/')
+    );
+    if (missingFiles.length > 0 || unexpectedFiles.length > 0) {
+      throw new Error(
+        `AI package files mismatch: missing ${JSON.stringify(missingFiles)}, unexpected ${JSON.stringify(unexpectedFiles)}`
+      );
+    }
+    return;
+  }
   if (application.appId === 'com.attson.network') {
     const windows = manifest.target.os === 'windows';
     const serviceEntry = `native/atnetwork-service${windows ? '.exe' : ''}`;

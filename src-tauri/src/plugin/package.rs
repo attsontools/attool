@@ -602,6 +602,7 @@ fn validate_manifest(
                 | "host.image.process"
                 | "host.image.capture"
                 | "host.network.diagnostics"
+                | "host.ai.chat"
         )
     }) {
         return Err(PackageError::new(
@@ -686,6 +687,7 @@ fn validate_manifest(
             || permission == "host.image.process"
             || permission == "host.image.capture"
             || permission == "host.network.diagnostics"
+            || permission == "host.ai.chat"
     });
     if (host_min.major == 2) != manifest.native_service.is_some()
         || (requests_native_service && manifest.native_service.is_none())
@@ -738,6 +740,20 @@ fn validate_manifest(
         return Err(PackageError::new(
             "PLUGIN_UI_WINDOW_INVALID",
             "Capture requires auxiliary UI and a fullscreen overlay",
+        ));
+    }
+    if manifest
+        .permissions
+        .iter()
+        .any(|permission| permission == "host.ai.chat")
+        && !manifest
+            .native_service
+            .as_ref()
+            .is_some_and(|service| service.lifecycle == "background")
+    {
+        return Err(PackageError::new(
+            "PLUGIN_NATIVE_SERVICE_INVALID",
+            "AI chat requires a background native service",
         ));
     }
     Ok(())
@@ -1212,6 +1228,31 @@ mod tests {
         let error = inspect_package(&path, &HostEnvironment::current("1.0.0"), &keys)
             .expect_err("network diagnostics require a Host API 2 signed native service");
         assert_eq!(error.code, "PLUGIN_NATIVE_SERVICE_REQUIRED");
+    }
+
+    #[test]
+    fn accepts_ai_chat_only_for_a_background_host_api_two_service() {
+        let (_directory, path, signing_key) = clipboard_package(
+            "background",
+            serde_json::json!({}),
+            serde_json::json!(["host.ai.chat"]),
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), signing_key.verifying_key())]);
+        let package = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys).unwrap();
+        assert_eq!(package.permissions, ["host.ai.chat"]);
+        assert_eq!(package.native_service.unwrap().lifecycle, "background");
+
+        let (_directory, path, signing_key) = native_service_package(
+            "0.1.0-alpha.0",
+            1,
+            None,
+            "2.0.0",
+            serde_json::json!(["host.ai.chat"]),
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), signing_key.verifying_key())]);
+        let error = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys)
+            .expect_err("AI chat must keep its service alive in the background");
+        assert_eq!(error.code, "PLUGIN_NATIVE_SERVICE_INVALID");
     }
 
     #[test]

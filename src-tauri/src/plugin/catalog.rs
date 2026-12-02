@@ -17,7 +17,7 @@ const CATALOG_BASE_URL: &str =
     "https://raw.githubusercontent.com/attsontools/attool/main/catalog/v1";
 const METADATA_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const SIGNATURE_LIMIT_BYTES: usize = 1024;
-const KNOWN_PERMISSIONS: [&str; 18] = [
+const KNOWN_PERMISSIONS: [&str; 19] = [
     "host.theme.read",
     "host.file.save",
     "host.notification.show",
@@ -36,6 +36,7 @@ const KNOWN_PERMISSIONS: [&str; 18] = [
     "host.image.process",
     "host.image.capture",
     "host.network.diagnostics",
+    "host.ai.chat",
 ];
 
 #[derive(Debug, Clone)]
@@ -1202,7 +1203,8 @@ fn validate_release(release: &CatalogRelease, sha256_pattern: &Regex) -> Result<
             || permission == "host.ui.shortcuts"
             || permission == "host.image.process"
             || permission == "host.image.capture"
-            || permission == "host.network.diagnostics")
+            || permission == "host.network.diagnostics"
+            || permission == "host.ai.chat")
             && host_api_major != Some(2)
         {
             return Err(CatalogError::new(
@@ -1668,6 +1670,47 @@ mod tests {
             serde_json::json!({ "min": "2.0.0", "max": "2.x" });
         catalog["apps"][0]["channels"]["stable"]["permissions"] =
             serde_json::json!(["host.network.diagnostics"]);
+        let signature = sign_value(&catalog);
+        CatalogVerifier::from_base64(ROOT_PUBLIC_KEY)
+            .unwrap()
+            .verify(
+                ROOT_JSON,
+                ROOT_SIGNATURE,
+                &catalog.to_string(),
+                &signature,
+                Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap(),
+                0,
+                0,
+                true,
+            )
+            .unwrap();
+
+        catalog["apps"][0]["channels"]["stable"]["hostApi"] =
+            serde_json::json!({ "min": "1.0.0", "max": "1.x" });
+        let signature = sign_value(&catalog);
+        let error = CatalogVerifier::from_base64(ROOT_PUBLIC_KEY)
+            .unwrap()
+            .verify(
+                ROOT_JSON,
+                ROOT_SIGNATURE,
+                &catalog.to_string(),
+                &signature,
+                Utc.with_ymd_and_hms(2026, 11, 11, 0, 0, 0).unwrap(),
+                0,
+                0,
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "CATALOG_PERMISSION_UNKNOWN");
+    }
+
+    #[test]
+    fn accepts_ai_chat_only_on_host_api_two() {
+        let mut catalog: Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        catalog["apps"][0]["channels"]["stable"]["hostApi"] =
+            serde_json::json!({ "min": "2.0.0", "max": "2.x" });
+        catalog["apps"][0]["channels"]["stable"]["permissions"] =
+            serde_json::json!(["host.ai.chat"]);
         let signature = sign_value(&catalog);
         CatalogVerifier::from_base64(ROOT_PUBLIC_KEY)
             .unwrap()

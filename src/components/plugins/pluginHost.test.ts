@@ -108,6 +108,20 @@ const network: InstalledPlugin = {
   }
 };
 
+const ai: InstalledPlugin = {
+  ...codec,
+  appId: 'com.attson.ai',
+  name: 'AI 助手',
+  permissions: ['host.ai.chat'],
+  nativeService: {
+    entry: 'native/atai-service',
+    version: '0.1.0-alpha.0',
+    sha256: '1'.repeat(64),
+    protocolVersion: 1,
+    lifecycle: 'background'
+  }
+};
+
 const clipboard: InstalledPlugin = {
   ...codec,
   appId: 'com.attson.clipboard',
@@ -1288,6 +1302,257 @@ describe('plugin host session', () => {
     session.notifyNativeServiceEvent({});
     expect(port.sent).toHaveLength(sentCount);
     session.terminate();
+  });
+
+  it('routes exactly the nineteen AI methods through the AI capability', async () => {
+    const port = new FakePort();
+    const requestNativeService = vi.fn(async (method: string) => ({ method }));
+    createPluginHostSession({
+      app: ai,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      pickAiAttachment: vi.fn(async () => ({
+        path: '/tmp/test.png', name: 'test.png', mime: 'image/png' as const
+      })),
+      requestNativeService
+    });
+    const send = (id: string, method: string, params: unknown = {}): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: ai.appId, method, params
+    });
+    const methods = [
+      'ai.providers.list',
+      'ai.providers.upsert',
+      'ai.providers.delete',
+      'ai.providers.models.fetch',
+      'ai.models.list',
+      'ai.models.upsert',
+      'ai.models.delete',
+      'ai.sessions.list',
+      'ai.sessions.create',
+      'ai.sessions.get',
+      'ai.sessions.update',
+      'ai.sessions.delete',
+      'ai.messages.send',
+      'ai.messages.cancel',
+      'ai.messages.retry',
+      'ai.sessions.export',
+      'ai.config.export',
+      'ai.config.import',
+      'ai.attachments.import'
+    ];
+
+    port.receive(send('1', 'host.handshake'));
+    await flush();
+    port.receive(send('attachment', 'host.ai.pickAttachment'));
+    await flush();
+    const picked = (port.sent.at(-1) as {
+      result: { token: string; name: string; mime: string }
+    }).result;
+    methods.forEach((method, index) => {
+      const params = method === 'ai.attachments.import'
+        ? { token: picked.token, name: picked.name, mime: picked.mime }
+        : {};
+      port.receive(send(String(index + 2), 'host.ai.chat', { method, params }));
+    });
+    await flush();
+
+    expect(requestNativeService.mock.calls.map(([method]) => method)).toEqual(methods);
+    port.receive(send('21', 'host.ai.chat', { method: 'ai.process.spawn', params: {} }));
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: '21', error: { data: { code: 'HOST_AI_METHOD_DENIED' } }
+    });
+    expect(requestNativeService).toHaveBeenCalledTimes(19);
+  });
+
+  it('bounds AI transport parameters and rejects unknown envelope fields', async () => {
+    const port = new FakePort();
+    const requestNativeService = vi.fn();
+    createPluginHostSession({
+      app: ai,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService
+    });
+    const send = (id: string, params: unknown): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: ai.appId,
+      method: 'host.ai.chat', params
+    });
+    port.receive({ ...send('1', {}), method: 'host.handshake' });
+    await flush();
+
+    port.receive(send('2', {
+      method: 'ai.config.import', params: { json: 'x'.repeat(2 * 1024 * 1024 + 1) }
+    }));
+    port.receive(send('3', {
+      method: 'ai.providers.list', params: {}, extra: true
+    }));
+    await flush();
+
+    expect(port.sent.slice(-2)).toEqual([
+      expect.objectContaining({ id: '2', error: { code: -32602, message: expect.any(String), data: { code: 'HOST_INVALID_PARAMS' } } }),
+      expect.objectContaining({ id: '3', error: { code: -32602, message: expect.any(String), data: { code: 'HOST_INVALID_PARAMS' } } })
+    ]);
+    expect(requestNativeService).not.toHaveBeenCalled();
+  });
+
+  it('exposes AI attachments as opaque single-use tokens', async () => {
+    const port = new FakePort();
+    const requestNativeService = vi.fn(async () => ({ id: 'attachment-1' }));
+    createPluginHostSession({
+      app: ai,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      pickAiAttachment: vi.fn(async () => ({
+        path: '/Users/private/diagram.png', name: 'diagram.png', mime: 'image/png' as const
+      })),
+      requestNativeService
+    });
+    const send = (id: string, method: string, params: unknown = {}): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: ai.appId, method, params
+    });
+    port.receive(send('1', 'host.handshake'));
+    await flush();
+    port.receive(send('2', 'host.ai.pickAttachment'));
+    await flush();
+    const selection = (port.sent.at(-1) as { result: {
+      token: string; name: string; mime: string
+    } }).result;
+    expect(selection).toMatchObject({ name: 'diagram.png', mime: 'image/png' });
+    expect(selection.token).not.toContain('/Users/private');
+
+    const importParams = { token: selection.token, name: selection.name, mime: selection.mime };
+    port.receive(send('3', 'host.ai.chat', {
+      method: 'ai.attachments.import', params: importParams
+    }));
+    await flush();
+    expect(requestNativeService).toHaveBeenCalledWith('ai.attachments.import', {
+      sourcePath: '/Users/private/diagram.png', name: 'diagram.png', mime: 'image/png'
+    });
+
+    port.receive(send('4', 'host.ai.chat', {
+      method: 'ai.attachments.import', params: importParams
+    }));
+    port.receive(send('5', 'host.ai.chat', {
+      method: 'ai.attachments.import',
+      params: { sourcePath: '/Users/private/diagram.png', name: 'diagram.png', mime: 'image/png' }
+    }));
+    await flush();
+    expect(port.sent.slice(-2)).toEqual([
+      expect.objectContaining({ id: '4', error: expect.objectContaining({ data: { code: 'HOST_AI_ATTACHMENT_TOKEN_USED' } }) }),
+      expect.objectContaining({ id: '5', error: expect.objectContaining({ data: { code: 'HOST_INVALID_PARAMS' } }) })
+    ]);
+    expect(requestNativeService).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates bounded AI message events and removes service error details', async () => {
+    const port = new FakePort();
+    const requestNativeService = vi.fn(async () => {
+      throw { code: 'AI_PROVIDER_HTTP', message: 'sk-secret /Users/private/database.sqlite3' };
+    });
+    const session = createPluginHostSession({
+      app: ai,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService
+    });
+    const send = (id: string, method: string, params: unknown = {}): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: ai.appId, method, params
+    });
+    port.receive(send('1', 'host.handshake'));
+    await flush();
+    session.notifyNativeServiceEvent({
+      type: 'ai.message.delta', sessionId: 'session-1', messageId: 'message-1',
+      sequence: 1, text: 'Hello'
+    });
+    expect(port.sent.at(-1)).toMatchObject({
+      method: 'host.ai.messageEvent',
+      params: { type: 'ai.message.delta', sequence: 1, text: 'Hello' }
+    });
+    const validCount = port.sent.length;
+    for (const event of [
+      { type: 'ai.message.delta', sessionId: 'session-1', messageId: 'message-1', sequence: 0, text: 'x' },
+      { type: 'ai.message.delta', sessionId: 'session-1', messageId: 'message-1', sequence: 2, text: 'x'.repeat(64 * 1024 + 1) },
+      { type: 'ai.message.delta', sessionId: 'session-1', messageId: 'message-1', sequence: 2, text: 'x', path: '/private' }
+    ]) session.notifyNativeServiceEvent(event);
+    expect(port.sent).toHaveLength(validCount);
+
+    session.notifyNativeServiceEvent({
+      type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+      sequence: 2, status: 'done', promptTokens: 3, completionTokens: 5, error: null
+    });
+    expect(port.sent.at(-1)).toMatchObject({ method: 'host.ai.messageEvent' });
+    session.notifyNativeServiceEvent({
+      type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+      sequence: 3, status: 'cancelled', promptTokens: 0, completionTokens: 0, error: null
+    });
+    expect(port.sent.at(-1)).toMatchObject({
+      method: 'host.ai.messageEvent', params: { status: 'cancelled', error: null }
+    });
+    const terminalCount = port.sent.length;
+    for (const event of [
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'error', promptTokens: 0, completionTokens: 0,
+        error: 'sk-secret /Users/private/database.sqlite3'
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'error', promptTokens: 0, completionTokens: 0,
+        error: '错'.repeat(1025)
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'unknown', promptTokens: -1, completionTokens: 0,
+        error: 'AI_PROVIDER_HTTP'
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'done', promptTokens: 0, completionTokens: 0,
+        error: 'AI_PROVIDER_HTTP'
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'cancelled', promptTokens: 0, completionTokens: 0,
+        error: 'AI_CANCELLED'
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: 'error', promptTokens: 0, completionTokens: 0,
+        error: null
+      },
+      {
+        type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+        sequence: 3, status: ['done'], promptTokens: 0, completionTokens: 0,
+        error: null
+      }
+    ]) session.notifyNativeServiceEvent(event);
+    expect(port.sent).toHaveLength(terminalCount);
+
+    session.notifyNativeServiceEvent({
+      type: 'ai.message.finished', sessionId: 'session-1', messageId: 'message-1',
+      sequence: 3, status: 'error', promptTokens: 0, completionTokens: 0,
+      error: 'AI_PROVIDER_HTTP'
+    });
+    expect(port.sent.at(-1)).toMatchObject({
+      method: 'host.ai.messageEvent', params: { error: 'AI_PROVIDER_HTTP' }
+    });
+
+    port.receive(send('2', 'host.ai.chat', { method: 'ai.providers.list', params: {} }));
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: '2',
+      error: { message: 'AI service request failed', data: { code: 'AI_PROVIDER_HTTP' } }
+    });
+    expect(JSON.stringify(port.sent.at(-1))).not.toMatch(/secret|Users|sqlite/i);
   });
 
   it('routes content-free clipboard history changes only to the clipboard capability', async () => {

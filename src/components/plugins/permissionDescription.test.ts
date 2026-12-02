@@ -12,6 +12,7 @@ describe('plugin permission descriptions', () => {
     ['host.image.process', '处理你选择的图片，包括压缩、格式转换、EXIF 和 OCR。'],
     ['host.image.capture', '进行屏幕截图和录屏，并管理捕获资源。'],
     ['host.network.diagnostics', '执行 Ping、TCP 端口检查和系统 DNS 解析。'],
+    ['host.ai.chat', '管理 AI 提供商、模型、会话、附件和后台生成任务。'],
   ])('describes %s during installation', (permission, description) => {
     expect(permissionDescription(permission)).toBe(description);
   });

@@ -1976,6 +1976,25 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
         "network.ping" | "network.ports.check" | "network.dns.resolve" => {
             Ok("host.network.diagnostics")
         }
+        "ai.providers.list"
+        | "ai.providers.upsert"
+        | "ai.providers.delete"
+        | "ai.providers.models.fetch"
+        | "ai.models.list"
+        | "ai.models.upsert"
+        | "ai.models.delete"
+        | "ai.sessions.list"
+        | "ai.sessions.create"
+        | "ai.sessions.get"
+        | "ai.sessions.update"
+        | "ai.sessions.delete"
+        | "ai.messages.send"
+        | "ai.messages.cancel"
+        | "ai.messages.retry"
+        | "ai.sessions.export"
+        | "ai.config.export"
+        | "ai.config.import"
+        | "ai.attachments.import" => Ok("host.ai.chat"),
         "clipboard.history.list"
         | "clipboard.history.get"
         | "clipboard.history.pin"
@@ -2324,6 +2343,9 @@ fn request_timeout(method: &str, params: &Value) -> Duration {
             return Duration::from_secs(120)
         }
         _ => {}
+    }
+    if method == "ai.providers.models.fetch" {
+        return Duration::from_secs(130);
     }
     if method == "network.dns.resolve" {
         return Duration::from_secs(30);
@@ -3296,6 +3318,35 @@ mod tests {
     }
 
     #[test]
+    fn maps_only_declared_ai_service_methods_to_permissions() {
+        for method in [
+            "ai.providers.list",
+            "ai.providers.upsert",
+            "ai.providers.delete",
+            "ai.providers.models.fetch",
+            "ai.models.list",
+            "ai.models.upsert",
+            "ai.models.delete",
+            "ai.sessions.list",
+            "ai.sessions.create",
+            "ai.sessions.get",
+            "ai.sessions.update",
+            "ai.sessions.delete",
+            "ai.messages.send",
+            "ai.messages.cancel",
+            "ai.messages.retry",
+            "ai.sessions.export",
+            "ai.config.export",
+            "ai.config.import",
+            "ai.attachments.import",
+        ] {
+            assert_eq!(required_permission(method).unwrap(), "host.ai.chat");
+        }
+        assert!(required_permission("ai.process.spawn").is_err());
+        assert!(required_permission("ai.attachments.readPath").is_err());
+    }
+
+    #[test]
     fn maps_native_service_data_directories_without_moving_http_data() {
         let root = Path::new("/tmp/attool-data");
         assert_eq!(
@@ -3315,11 +3366,27 @@ mod tests {
             root.join("clipboard")
         );
         assert_eq!(
+            data_directory_for(root, "com.attson.ai").unwrap(),
+            root.join("native-services").join("com.attson.ai")
+        );
+        assert_eq!(
             data_directory_for(root, "com.example.service").unwrap(),
             root.join("native-services/com.example.service")
         );
         assert!(data_directory_for(root, "../escaped").is_err());
         assert!(data_directory_for(root, "nested/service").is_err());
+    }
+
+    #[test]
+    fn gives_ai_model_discovery_enough_time_for_provider_reads() {
+        assert_eq!(
+            request_timeout("ai.providers.models.fetch", &serde_json::json!({})),
+            Duration::from_secs(130)
+        );
+        assert_eq!(
+            request_timeout("ai.sessions.list", &serde_json::json!({})),
+            DEFAULT_REQUEST_TIMEOUT
+        );
     }
 
     #[test]

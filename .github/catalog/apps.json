@@ -236,6 +236,25 @@
         "host.theme.read",
         "host.network.diagnostics"
       ]
+    },
+    {
+      "appId": "com.attson.ai",
+      "slug": "ai",
+      "repository": "attsontools/atai",
+      "artifactPrefix": "AT.AI",
+      "name": "AI 助手",
+      "description": "OpenAI 兼容、Claude 与 Ollama 多模型对话",
+      "publisherId": "com.attson",
+      "publisherKeySecret": "ATAI_PUBLISHER_KEY_ID",
+      "icon": "chat",
+      "hostApi": {
+        "min": "2.0.0",
+        "max": "2.x"
+      },
+      "permissions": [
+        "host.theme.read",
+        "host.ai.chat"
+      ]
     }
   ]
 }
