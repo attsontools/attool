@@ -27,6 +27,7 @@ struct Application {
     candidate: PathBuf,
     directory: TempDir,
     events: Arc<RecordingSink>,
+    catalog: crate::plugin::catalog::PluginCatalog,
 }
 
 impl Application {
@@ -118,6 +119,7 @@ impl Application {
             candidate,
             directory,
             events,
+            catalog: verified.catalog,
         }
     }
 
@@ -249,6 +251,36 @@ impl Application {
             .activate_prepared_upgrade(prepared, operation, "production-extraction")
             .unwrap()
     }
+
+    fn verify_catalog_candidate(&self) {
+        let release = &self
+            .catalog
+            .apps
+            .iter()
+            .find(|app| app.app_id == self.app_id)
+            .expect("replacement must be published in the production Catalog")
+            .channels
+            .stable;
+        assert_eq!(release.version, self.next_version);
+        let artifact = release
+            .artifacts
+            .iter()
+            .find(|artifact| {
+                serde_json::to_value(artifact.os).unwrap() == std::env::consts::OS
+                    && serde_json::to_value(artifact.arch).unwrap() == std::env::consts::ARCH
+            })
+            .unwrap();
+        let bytes = std::fs::read(&self.candidate).unwrap();
+        assert_eq!(bytes.len() as u64, artifact.size);
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), artifact.sha256);
+        assert_eq!(
+            self.candidate.file_name().unwrap().to_str().unwrap(),
+            artifact.file_name
+        );
+        assert!(artifact
+            .url
+            .ends_with(&format!("/v{}/{}", self.next_version, artifact.file_name)));
+    }
 }
 
 impl Drop for Application {
@@ -266,6 +298,7 @@ impl Drop for Application {
 
 async fn lifecycle(slug: &str) {
     let app = Application::install(slug);
+    app.verify_catalog_candidate();
     app.start(app.base_version).await;
     app.seed().await;
     app.probe().await;

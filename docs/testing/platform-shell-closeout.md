@@ -1,0 +1,49 @@
+# Platform shell production verification
+
+Scope: retire Video, Network, AI and Template from AT Tool after independent replacements are published and verified. This report describes evidence and its limits; unfinished release gates remain unfinished.
+
+## Current production evidence
+
+- Root sequence 15 delegates `attson-network-2026-01`, `attson-ai-2026-01` and `attson-template-2026-01` to `com.attson`. Publisher private material is backed up offline and configured in production environments without appearing in logs.
+- Catalog sequence 38 preserves the existing ten applications and adds Network and AI at `0.1.0-alpha.2`. Baselines were `0.1.0-alpha.1`; Catalog PRs 132/135 and 133/136 passed package verification and were merged.
+- Each Network and AI release has exactly five standalone installers and five signed `.atpkg` files. The Catalog publisher validates all five packages per release, exact payload layouts, signatures, SHA-256, target, permissions and service identity.
+- Video already has verified production Catalog `0.1.0-alpha.2`, independent runtime and Video-to-Aria2 activation. The Host Video UI, parsers, commands and runtimes have been removed from main.
+
+## Packaged lifecycle tests
+
+`src-tauri/src/plugin/extracted_production_tests.rs` uses only temporary PluginStores and application data. The offline Root public key verifies checked-in Root/Catalog signatures, and delegated Publisher keys verify the downloaded public packages. Before lifecycle testing, the candidate package must match the current signed Catalog version, target, immutable URL, size and SHA-256.
+
+Network and AI macOS arm64 production baselines/candidates passed installation, actual packaged service startup, domain probes, persisted reopening, disable/re-enable, upgrade, deliberately corrupted installed executable rejection, rollback, retry, launch confirmation, uninstall with data retention and reinstall. Network probes use localhost DNS, a real temporary TCP listener and real system Ping. Controlled legacy sibling sentinels remain unchanged; real user data is not inspected.
+
+AI's macOS packaged Ollama test covers streams, split UTF-8, token usage, cancel, provider error, retry, generation without any iframe subscriber and interrupted-state recovery. It exposed a Host wire-envelope mismatch; the new always-on transport regression test failed before the fix and passed afterward.
+
+The Linux arm64 AI baseline passed OpenAI-compatible, Anthropic and Ollama through a controlled TLS provider server in an isolated Ubuntu 24.04 container. The only client is closed midstream; generation completes and is recovered from persistent storage after reconnecting. All three protocols also passed discovery, cancellation, HTTP error handling, retry and graceful shutdown/restart. The temporary test CA is confined to the child process and never added to system trust. Reproduction lives in `attsontools/atai/scripts/verify-production-service.py`; it requires a package hash from prior signature verification.
+
+## Template release gate
+
+The first public Template package failed the real PSD acceptance test. The Python color-mode check depended on the string representation of an integer enum, which changed in newer Python. A regression reproduced this and passed after direct enum comparison.
+
+Every native Template build now generates a controlled 101x55 RGB/8 PSD and imports it with the actual packaged bridge. This stronger gate exposed a SciPy dynamic compatibility submodule missing from Linux PyInstaller output. The builder now collects that exact namespace; CI verification is pending. Failed tags are preserved and have not entered Catalog. The obsolete test using real user PSD paths was removed in favor of generated fixtures.
+
+Template production Catalog publication, full packaged PSD/project/assets/batch/export checks, lifecycle and final Host integration remain pending this gate.
+
+## Pure Host shell checks
+
+The retirement branch contains only `app-management` in `builtinTools`. Business Vue components, domain commands, parsers/providers/renderers, business SQLite owners and PSD/Video/Image/Aria2 runtimes are absent. Generic Host API contracts, signed package/target/hash validation, activation, background service recovery, resource tokens, shortcuts, auxiliary windows and Linux layer-shell remain.
+
+After the AI transport fix and current Catalog integration:
+
+- Frontend: 327 passed, 3 skipped.
+- Rust: 243 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
+- Catalog publisher: 71 passed.
+- TypeScript/Vite build: passed; no business chunks.
+- Actual macOS `.app` build: passed, 25.23 MiB; strict/deep codesign verification passed.
+- Dist and actual bundle retirement audit: 42 passed. The `.app` contains only the Host binary, app metadata, icon and standard signature metadata.
+
+The Windows updater archive retains an empty `sidecar/psd-bridge.exe` solely because the v0.8.44 updater requires that path. It is not a runtime; new updater code does not copy or execute it. Linux/Windows update code and bundle staging are covered by script tests.
+
+## Acceptance limits
+
+The browser requires pairing, so this session has no interactive browser acceptance result. Linux packaged protocol tests and macOS packaged service tests do not establish Windows/macOS live provider UI behavior, real provider account behavior or Image capture/audio/device permissions. Existing Image-specific outstanding acceptance remains tracked separately. No assertion here treats those unavailable environments as tested.
+
+Final completion requires a verified Template production replacement, final integration, and a signed five-platform Host release with all twelve expected assets. The latest Host release at the time of this evidence is still `v0.8.63`.
