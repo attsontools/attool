@@ -7,7 +7,6 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc && vite build",
-    "build:psd-sidecar": "node .github/scripts/build-psd-sidecar.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tsx scripts/tauri-dev.ts",

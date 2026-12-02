@@ -87,18 +87,6 @@ jobs:
           node-version: 20
           cache: pnpm
 
-      - name: Install Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: src-tauri/python/requirements-build.txt
-
-      - name: Install PSD sidecar build dependencies
-        shell: bash
-        run: |
-          python -m pip install -r src-tauri/python/requirements-build.txt
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

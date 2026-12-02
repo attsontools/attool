@@ -13,7 +13,7 @@ describe('Tool.group', () => {
   });
 
   it('只保留尚未退场的业务工具', () => {
-    expect(tools.map((tool) => tool.id)).toEqual(['template']);
+    expect(tools.map((tool) => tool.id)).toEqual([]);
     expect(tools.some((tool) => tool.id === 'image')).toBe(false);
     expect(tools.some((tool) => tool.id === 'clipboard')).toBe(false);
     expect(tools.some((tool) => tool.id === 'codec')).toBe(false);

@@ -14,9 +14,6 @@ tauri-build = { version = "2.7.2", features = [] }
 
 [dependencies]
 base64 = "0.22"
-imageproc = "0.26"
-fontdb = "0.23"
-ab_glyph = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 image = "0.25"
@@ -39,7 +36,6 @@ sha2 = "0.10"
 hex = "0.4"
 semver = "1"
 futures-util = { version = "0.3", default-features = false, features = ["async-await"] }
-fs2 = "0.4"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

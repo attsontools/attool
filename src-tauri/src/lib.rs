@@ -1,12 +1,10 @@
 #[cfg(target_os = "linux")]
 mod capture_command;
-pub mod ecommerce;
 #[cfg(target_os = "linux")]
 mod gpu_linux;
 mod plugin;
 mod updater;
 
-use ecommerce::{EcommerceStore, LegacyTemplateOwner};
 use std::{fs, path::Path};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -213,15 +211,6 @@ pub fn run() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             ensure_aria2_takeover_capability(&app_data_dir)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            let ecommerce_dir = app_data_dir.join("ecommerce");
-            let ecommerce_owner = LegacyTemplateOwner::new(ecommerce_dir.clone())
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            let ecommerce_store =
-                EcommerceStore::new_for_legacy(ecommerce_dir, &ecommerce_owner)
-                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            app.manage(ecommerce_owner);
-            app.manage(ecommerce_store);
-
             let updater_stage_dir = app
                 .path()
                 .app_cache_dir()
@@ -343,18 +332,6 @@ pub fn run() {
             plugin::http_service::plugin_native_service_request,
             plugin::http_service::plugin_image_request,
             plugin::http_service::plugin_image_select,
-            ecommerce::commands::import_psd_template,
-            ecommerce::commands::list_ecommerce_templates,
-            ecommerce::commands::load_ecommerce_template,
-            ecommerce::commands::save_ecommerce_template,
-            ecommerce::commands::delete_ecommerce_template,
-            ecommerce::commands::rename_ecommerce_template,
-            ecommerce::commands::save_template_asset,
-            ecommerce::commands::list_template_assets,
-            ecommerce::commands::delete_template_asset,
-            ecommerce::commands::import_template_asset_from_path,
-            ecommerce::commands::run_batch_replace_tasks,
-            ecommerce::commands::save_batch_replace_outputs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AT Tool")

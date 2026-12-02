@@ -95,7 +95,7 @@ case "$LABEL" in
     trap 'rm -rf "$PACKAGE_DIR"' EXIT
     cp "$EXE_SRC" "$PACKAGE_DIR/AT Tool.exe"
     mkdir -p "$PACKAGE_DIR/sidecar"
-    # v0.8.44 requires this path during apply; the new executable embeds the parser.
+    # Old Windows updaters require this empty compatibility entry; it is never executed.
     touch "$PACKAGE_DIR/sidecar/psd-bridge.exe"
     # zip on windows runner may not be present; try 7z (default on GH windows runners)
     if command -v 7z >/dev/null 2>&1; then

@@ -21,20 +21,5 @@ fn main() {
         .expect("write catalog_root_public_key.txt");
     println!("cargo:rerun-if-env-changed=ATTOOL_CATALOG_ROOT_PUBLIC_KEY");
 
-    let target = std::env::var("TARGET").expect("TARGET");
-    let extension = if target.contains("windows") {
-        ".exe"
-    } else {
-        ""
-    };
-    let bridge = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-        .join("binaries")
-        .join(format!("psd-bridge-{target}{extension}"));
-    println!("cargo:rerun-if-changed={}", bridge.display());
-    println!(
-        "cargo:rustc-env=ATTOOL_PSD_BRIDGE_PATH={}",
-        bridge.display()
-    );
-
     tauri_build::build()
 }

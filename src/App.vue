@@ -6,7 +6,6 @@ import {
   darkTheme
 } from 'naive-ui';
 import { darkOverrides, lightOverrides } from './theme';
-import TemplateTool from './components/ecommerce/TemplateTool.vue';
 import AppShell from './components/shell/AppShell.vue';
 import Dashboard from './components/shell/Dashboard.vue';
 import CommandPalette from './components/shell/CommandPalette.vue';
@@ -201,10 +200,6 @@ function handleSettingsCheck() {
           :last-tool-id="lastToolId"
           @open="selectTool"
         />
-
-        <template v-else-if="selectedTool.id === 'template'">
-          <TemplateTool />
-        </template>
 
         <template v-else-if="selectedTool.id === 'app-management'">
           <ApplicationManager

@@ -347,6 +347,7 @@ describe('usePluginStore', () => {
       ['clipboard', 'clipboard'],
       ['wifi', 'wifi'],
       ['chat', 'chat'],
+      ['layout', 'layout'],
       ['video', 'video']
     ] as const;
     vi.mocked(api.listInstalled).mockResolvedValue([

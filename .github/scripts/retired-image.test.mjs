@@ -146,7 +146,7 @@ describe('retired Host Image runtime', () => {
     expect(readFileSync('src-tauri/Cargo.toml', 'utf8')).not.toMatch(/^(?:kamadak-exif|xcap|core-graphics|core-foundation|gstreamer|gstreamer-app|wl-clipboard-rs)\s*=/m);
   });
 
-  it('does not bundle Image runtimes while preserving Template builds', () => {
+  it('does not bundle Image runtimes or Template runtimes', () => {
     expect(JSON.parse(readFileSync('package.json', 'utf8')).dependencies).not.toHaveProperty('@tauri-apps/plugin-global-shortcut');
     for (const file of ['src-tauri/build.rs', 'src-tauri/tauri.conf.json', '.github/workflows/build.yml']) {
       const source = readFileSync(file, 'utf8');
@@ -154,7 +154,7 @@ describe('retired Host Image runtime', () => {
     }
     expect(readFileSync('src-tauri/Cargo.toml', 'utf8')).toMatch(/^image\s*=/m);
     expect(readFileSync('src-tauri/build.rs', 'utf8')).not.toContain('QUICKJS');
-    expect(readFileSync('src-tauri/tauri.conf.json', 'utf8')).toContain('build:psd-sidecar');
+    expect(readFileSync('src-tauri/tauri.conf.json', 'utf8')).not.toContain('build:psd-sidecar');
   });
 
   it('preserves Image Host API, background service, generic overlays and file saves', () => {

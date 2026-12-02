@@ -45,16 +45,10 @@ if [ -f "$layer_shell_src" ]; then
   cp "$layer_shell_src" "$layer_shell_dir/libgtk-layer-shell.so.0"
 fi
 
-sidecar_src="$tmp/psd-bridge"
-sidecar_dst="$(dirname "$dst")/psd-bridge"
 install_dir=$(dirname "$dst")
 
-echo "[$(date)] replacing $dst and PSD sidecar" >&2
+echo "[$(date)] replacing $dst" >&2
 if [ -w "$install_dir" ]; then
-  if [ -f "$sidecar_src" ]; then
-    chmod +x "$sidecar_src"
-    mv "$sidecar_src" "$sidecar_dst"
-  fi
   mv "$new_bin" "$dst"
 else
   if ! command -v pkexec >/dev/null 2>&1; then
@@ -63,11 +57,8 @@ else
   fi
   pkexec /bin/sh -c '
     set -e
-    if [ -f "$3" ]; then
-      mv "$3" "$4" && chmod +x "$4"
-    fi
     mv "$1" "$2" && chmod +x "$2"
-  ' sh "$new_bin" "$dst" "$sidecar_src" "$sidecar_dst"
+  ' sh "$new_bin" "$dst"
 fi
 
 setsid "$dst" >/dev/null 2>&1 < /dev/null &

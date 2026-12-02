@@ -12,6 +12,10 @@ function fakeStorage(initial: Record<string, string> = {}) {
 }
 
 describe('useLastTool', () => {
+  it('maps retired Template to the external application', () => {
+    const { storage } = fakeStorage({ 'attool.lastTool': 'template' });
+    expect(useLastTool(storage).lastToolId.value).toBe('plugin:com.attson.template');
+  });
   it('maps retired AI to the external application', () => {
     const { storage } = fakeStorage({ 'attool.lastTool': 'ai-chat' });
     expect(useLastTool(storage).lastToolId.value).toBe('plugin:com.attson.ai');
