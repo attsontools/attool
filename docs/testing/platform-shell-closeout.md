@@ -23,15 +23,17 @@ The Linux arm64 AI baseline and candidate passed OpenAI-compatible, Anthropic an
 
 The first public Template package failed the real PSD acceptance test. The Python color-mode check depended on the string representation of an integer enum, which changed in newer Python. A regression reproduced this and passed after direct enum comparison.
 
-Every native Template build now generates a controlled 101x55 RGB/8 PSD and imports it with the actual packaged bridge. This stronger gate exposed a SciPy dynamic compatibility submodule missing from Linux PyInstaller output. The builder now collects that exact namespace. Candidate `v0.1.0-alpha.6` passed all five native builds and was published with exactly ten nonempty assets. Its macOS arm64 official package passed Publisher signature, all payload hashes and immutable release asset size/SHA-256 validation. Baseline `v0.1.0-alpha.5` is still building; lifecycle acceptance remains pending. Failed tags are preserved and have not entered Catalog. The obsolete test using real user PSD paths was removed in favor of generated fixtures.
+Every native Template build now generates a controlled 101x55 RGB/8 PSD and imports it with the actual packaged bridge. This stronger gate exposed a SciPy dynamic compatibility submodule missing from Linux PyInstaller output. The builder now collects that exact namespace. Candidate `v0.1.0-alpha.6` passed all five native builds and was published with exactly ten nonempty assets. Its macOS arm64 official package passed Publisher signature, all payload hashes and immutable release asset size/SHA-256 validation. Baseline `v0.1.0-alpha.5` also passed all five builds. Actual production acceptance then exposed an image-variant DTO mismatch: the UI sends `sourceId`, while the service enum expected `source_id`. Catalog PR137 was closed unmerged. The corrected intended baseline/candidate are `v0.1.0-alpha.7` / `v0.1.0-alpha.8` (runs 46915842707 / 46915842546), currently building. Failed tags are preserved and have not entered Catalog. The obsolete test using real user PSD paths was removed in favor of generated fixtures.
 
-Template production Catalog publication, full packaged PSD/project/assets/batch/export checks, lifecycle and final Host integration remain pending this gate.
+A separate real-package import exposed the Host's 30-second default timeout: the signed PSD bridge completed successfully in 33.56 seconds cold and 22.66 seconds on the following run. Host and standalone PSD imports now have a bounded 110-second budget, within the plugin SDK's 120-second deadline. Both regressions failed before the fixes and passed afterward. The image-variant regression renders a registered source and checks blue pixels in the actual output. The corrected local service with the official parser passed a PSD/project/assets/batch/selected-export/rename/delete preflight. This does not replace new official package acceptance.
+
+Template production Catalog publication, full new packaged checks, lifecycle and final Host integration remain pending the corrected releases.
 
 ## Pure Host shell checks
 
 The retirement branch contains only `app-management` in `builtinTools`. Business Vue components, domain commands, parsers/providers/renderers, business SQLite owners and PSD/Video/Image/Aria2 runtimes are absent. Generic Host API contracts, signed package/target/hash validation, activation, background service recovery, resource tokens, shortcuts, auxiliary windows and Linux layer-shell remain.
 
-After the AI transport fix and current Catalog integration:
+After the AI transport fix and current Catalog integration (the local macOS artifact was also rebuilt after the PSD timeout fix):
 
 - Frontend: 328 passed, 3 skipped.
 - Rust: 243 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
