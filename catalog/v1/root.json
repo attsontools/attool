@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sequence": 12,
-  "issuedAt": "2026-12-01T15:25:58.000Z",
+  "sequence": 15,
+  "issuedAt": "2026-12-02T13:29:08.000Z",
   "expiresAt": "2031-11-11T03:17:47.000Z",
   "catalogKeys": [
     {
@@ -113,6 +113,30 @@
           "status": "active",
           "notBefore": "2026-12-01T15:25:58.000Z",
           "notAfter": "2027-12-01T15:25:58.000Z"
+        },
+        {
+          "keyId": "attson-network-2026-01",
+          "algorithm": "ed25519",
+          "publicKey": "VxcBqugVVJ1d9OE4otAQzeonT/bH+kZ7ahcqk8IZ0tY=",
+          "status": "active",
+          "notBefore": "2026-12-02T13:29:06.000Z",
+          "notAfter": "2027-12-02T13:29:06.000Z"
+        },
+        {
+          "keyId": "attson-ai-2026-01",
+          "algorithm": "ed25519",
+          "publicKey": "hpetX5VEVVvD/2m++rkVnK/mwrzMGxWDyxpbQIauMQU=",
+          "status": "active",
+          "notBefore": "2026-12-02T13:29:07.000Z",
+          "notAfter": "2027-12-02T13:29:07.000Z"
+        },
+        {
+          "keyId": "attson-template-2026-01",
+          "algorithm": "ed25519",
+          "publicKey": "dIgVqlqK5aRkYuZ4hgvbvPzyYdMIyUdTYhaSjFFVjtk=",
+          "status": "active",
+          "notBefore": "2026-12-02T13:29:08.000Z",
+          "notAfter": "2027-12-02T13:29:08.000Z"
         }
       ]
     }
