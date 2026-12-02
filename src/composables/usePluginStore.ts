@@ -45,7 +45,8 @@ function catalogToolIcon(icon: string | undefined): ToolIconId {
     clipboard: 'clipboard',
     video: 'video',
     image: 'image',
-    wifi: 'wifi'
+    wifi: 'wifi',
+    chat: 'chat'
   };
   return icon ? icons[icon] ?? 'apps' : 'apps';
 }

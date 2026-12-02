@@ -1,4 +1,3 @@
-pub mod ai;
 #[cfg(target_os = "linux")]
 mod capture_command;
 pub mod ecommerce;
@@ -223,28 +222,6 @@ pub fn run() {
             app.manage(ecommerce_owner);
             app.manage(ecommerce_store);
 
-            let ai_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?
-                .join("ai");
-            let ai_store = std::sync::Arc::new(
-                ai::storage::AiStore::new(ai_dir)
-                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?,
-            );
-            app.manage(ai_store);
-            app.manage(std::sync::Arc::new(ai::session::AiSessionState::new()));
-            let ai_http_client = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .build()
-                .map_err(|error| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        format!("build reqwest client: {error}"),
-                    )
-                })?;
-            app.manage(ai_http_client);
-
             let updater_stage_dir = app
                 .path()
                 .app_cache_dir()
@@ -326,25 +303,6 @@ pub fn run() {
             open_external_url,
             plugin::commands::write_binary_file,
             plugin::commands::open_system_shortcut_settings,
-            ai::commands::ai_list_providers,
-            ai::commands::ai_upsert_provider,
-            ai::commands::ai_delete_provider,
-            ai::commands::ai_list_models,
-            ai::commands::ai_upsert_model,
-            ai::commands::ai_delete_model,
-            ai::commands::ai_fetch_provider_models,
-            ai::commands::ai_list_sessions,
-            ai::commands::ai_create_session,
-            ai::commands::ai_get_session,
-            ai::commands::ai_update_session,
-            ai::commands::ai_delete_session,
-            ai::commands::ai_send,
-            ai::commands::ai_cancel,
-            ai::commands::ai_retry,
-            ai::commands::ai_export_session,
-            ai::commands::ai_export_config,
-            ai::commands::ai_import_config,
-            ai::commands::ai_save_attachment,
             updater::commands::updater_get_state,
             updater::commands::updater_check,
             updater::commands::updater_download,

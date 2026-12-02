@@ -22,7 +22,6 @@ import { useUpdater } from './composables/useUpdater';
 import { useUpdaterPrefs } from './composables/useUpdaterPrefs';
 import type { Tool } from './types/tool';
 import { createAppActivationCoordinator } from './components/plugins/appActivation';
-const AiChatTool = defineAsyncComponent(() => import('./components/ai/AiChatTool.vue'));
 const ApplicationManager = defineAsyncComponent(
   () => import('./components/plugins/ApplicationManager.vue')
 );
@@ -205,10 +204,6 @@ function handleSettingsCheck() {
 
         <template v-else-if="selectedTool.id === 'template'">
           <TemplateTool />
-        </template>
-
-        <template v-else-if="selectedTool.id === 'ai-chat'">
-          <AiChatTool />
         </template>
 
         <template v-else-if="selectedTool.id === 'app-management'">

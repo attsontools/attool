@@ -66,7 +66,8 @@ describe('catalogToolGroup', () => {
     'com.attson.generator',
     'com.attson.time',
     'com.attson.json',
-    'com.attson.clipboard'
+    'com.attson.clipboard',
+    'com.attson.ai'
   ])('keeps the official utility app %s under utility navigation', (appId) => {
     expect(catalogToolGroup(appId)).toBe('utility');
   });
@@ -345,6 +346,7 @@ describe('usePluginStore', () => {
       ['http', 'send'],
       ['clipboard', 'clipboard'],
       ['wifi', 'wifi'],
+      ['chat', 'chat'],
       ['video', 'video']
     ] as const;
     vi.mocked(api.listInstalled).mockResolvedValue([

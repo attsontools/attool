@@ -4,6 +4,7 @@ import type { KVStorage } from './useSidebarState';
 const STORAGE_KEY = 'attool.lastTool';
 
 const LEGACY_ID_MAP: Record<string, string> = {
+  'ai-chat': 'plugin:com.attson.ai',
   network: 'plugin:com.attson.network',
   douyin: 'plugin:com.attson.video',
   'video-link': 'plugin:com.attson.video',

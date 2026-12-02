@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { builtinTools } from './builtinTools';
 
 describe('builtinTools', () => {
-  it.each(['aria2', 'video-link', 'network'])('does not expose retired built-in tool %s', (id) => {
+  it.each(['aria2', 'video-link', 'network', 'ai-chat'])('does not expose retired built-in tool %s', (id) => {
     expect(builtinTools.map((tool) => tool.id)).not.toContain(id);
   });
 
