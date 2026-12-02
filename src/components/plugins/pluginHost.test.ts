@@ -905,6 +905,51 @@ describe('plugin host session', () => {
     expect(JSON.stringify(port.sent.at(-1))).not.toContain('/home/user');
   });
 
+  it('forwards only declared service-owned template settings methods', async () => {
+    const port = new FakePort();
+    const requestService = vi.fn(async (method: string) =>
+      method === 'template.settings.get' ? { value: '1' } : { updated: true }
+    );
+    createPluginHostSession({
+      app: template,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService: requestService
+    });
+    const send = (id: string, method: string, params: unknown = {}): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: template.appId, method, params
+    });
+
+    port.receive(send('1', 'host.handshake'));
+    await flush();
+    port.receive(send('2', 'host.template.project', {
+      method: 'template.settings.get', params: { key: 'propsCollapsed' }
+    }));
+    await flush();
+    port.receive(send('3', 'host.template.project', {
+      method: 'template.settings.update', params: { key: 'propsCollapsed', value: '0' }
+    }));
+    await flush();
+
+    expect(requestService).toHaveBeenNthCalledWith(1, 'template.settings.get', {
+      key: 'propsCollapsed'
+    });
+    expect(requestService).toHaveBeenNthCalledWith(2, 'template.settings.update', {
+      key: 'propsCollapsed', value: '0'
+    });
+
+    port.receive(send('4', 'host.template.project', {
+      method: 'template.settings.reset', params: {}
+    }));
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: '4', error: { data: { code: 'HOST_TEMPLATE_METHOD_DENIED' } }
+    });
+    expect(requestService).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects template picker results outside the declared file kind', async () => {
     const port = new FakePort();
     createPluginHostSession({

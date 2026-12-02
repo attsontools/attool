@@ -35,7 +35,9 @@ const TEMPLATE_PROJECT_METHODS = new Set([
   'template.assets.delete',
   'template.batch.sources.register',
   'template.batch.run',
-  'template.batch.save'
+  'template.batch.save',
+  'template.settings.get',
+  'template.settings.update'
 ]);
 const CLIPBOARD_HISTORY_METHODS = new Set([
   'clipboard.history.list',

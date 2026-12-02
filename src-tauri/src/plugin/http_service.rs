@@ -1965,7 +1965,9 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
         | "template.assets.delete"
         | "template.batch.sources.register"
         | "template.batch.run"
-        | "template.batch.save" => Ok("host.template.project"),
+        | "template.batch.save"
+        | "template.settings.get"
+        | "template.settings.update" => Ok("host.template.project"),
         "video.douyin.resolve"
         | "video.douyin.extract"
         | "video.xhs.extract"
@@ -3164,6 +3166,8 @@ mod tests {
             "template.batch.sources.register",
             "template.batch.run",
             "template.batch.save",
+            "template.settings.get",
+            "template.settings.update",
         ] {
             assert_eq!(
                 required_permission(method).unwrap(),
@@ -3172,6 +3176,7 @@ mod tests {
         }
         assert!(required_permission("template.process.spawn").is_err());
         assert!(required_permission("template.batch.unknown").is_err());
+        assert!(required_permission("template.settings.reset").is_err());
     }
 
     #[test]
