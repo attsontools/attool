@@ -2,46 +2,17 @@
 
 ## 总览
 
+```mermaid
+flowchart TB
+  Shell[平台首页 / 导航 / 应用管理 / 设置 / 更新] <--> Gateway[版本化 Host API / 权限与资源令牌]
+  Frame[已安装应用的隔离 iframe] <--> Gateway
+  Gateway <--> Platform[包验签 / registry / 辅助窗口 / 快捷键 / activation]
+  Gateway <--> Supervisor[Native Service supervisor]
+  Supervisor <--> Services[独立应用 service / 数据 / 运行时]
+  Shell <--> Updater[签名 updater]
 ```
-┌──────────────────────────────────────────────────────────┐
-│  Vue 3 SFC（src/）                                       │
-│  ├─ App.vue          主路由壳 + theme + 平台装配           │
-│  ├─ shell/*          AppShell / Sidebar / Dashboard /     │
-│  │                   SettingsModal /                       │
-│  │                   UpdateBanner / ...                    │
-│  ├─ ui/*             Panel / Kbd                          │
-│  ├─ <3 工具>/*       network /                    │
-│  │                   ecommerce / ai                       │
-│  │                   （懒加载）                             │
-│  ├─ composables/*    useTheme / useSidebarState /         │
-│  │                   useUpdater / usePluginStore...        │
-│  ├─ plugins/*        应用管理 / PluginFrame / Host API     │
-│  ├─ theme/index.ts   Naive UI overrides（dark + light）    │
-│  ├─ styles/*.css     tokens + reset + template-editor     │
-│  ├─ types/*          Tool / Template...                   │
-│  └─ utils/*          ecommerceTemplate 等                 │
-│                                                          │
-│           ↕ invoke() / listen()                          │
-│                                                          │
-│  Rust（src-tauri/src/）                                  │
-│  ├─ build.rs         注入 updater 公钥 → OUT_DIR/*.pem     │
-│  ├─ lib.rs           run() + command 注册 + 接管标记       │
-│  ├─ ecommerce/       模板 render / storage / psd_bridge   │
-│  ├─ network/         ping / port / dns                    │
-│  ├─ updater/         自研更新：check / verify / download / │
-│  │                   apply/{mac,win,linux} + embed scripts │
-│  ├─ plugin/          .atpkg 验签 / 安装 registry /         │
-│  │                   自定义协议 / Host API / service 代理   │
-│                                                          │
-│           ↕ Command::new / reqwest                        │
-│                                                          │
-│  内置运行时 / 系统能力                                     │
-│  ├─ psd-bridge sidecar    Python + psd-tools    │
-│  ├─ gtk-layer-shell  Wayland plugin overlay 定位         │
-│  ├─ pkexec           Linux 升级提权（updater）             │
-│  └─ open / explorer / xdg-open    打开文件夹              │
-└──────────────────────────────────────────────────────────┘
-```
+
+宿主前端只保留 `shell`、`plugins`、通用 UI、主题、导航和生命周期状态；Rust 只保留平台网关、资源、系统窗口与更新能力。业务 UI、领域算法、数据库 schema 和应用运行时位于独立仓库。
 
 ## 前后端通信
 
@@ -56,7 +27,7 @@
 |---|---|---|
 | UI session | Vue ref | 当前选中工具、表单值、loading flags（应用退出即清） |
 | 浏览器持久 | `localStorage` | sidebar 折叠状态、上次打开工具、主题、属性面板折叠 |
-| 应用持久 | rusqlite（Tauri data dir） | 模板项目 / 素材库、插件 registry 与管理历史 |
+| 应用持久 | rusqlite（Tauri data dir） | 插件 registry、Catalog 状态与管理历史；业务库由独立 service 持有 |
 | updater 缓存 | 文件（`app_cache_dir/updater/`） | 已下载但未 apply 的 archive stage |
 | 临时 | Tauri runtime State | Updater 状态机 `UpdaterState`、插件 registry/runtime 与 Native Service supervisor |
 
@@ -91,7 +62,11 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 - 同一客户端连接允许请求并发分派，因此 `http.cancel` 可以中断仍在执行的 `http.send`；响应写入仍串行化，SSE/WS 保持 2000 条、5 MiB buffer 和 generation 语义。`stream.open` response 前到达的事件由客户端按 generation 暂存并在响应后交付，不能因 RPC/event 时序丢失首帧。
 - 宿主不包含 HTTP UI、Store、网络命令或数据库连接。停用/卸载插件不会恢复隐藏的内置实现；历史 `lastTool=http` 只映射到已启用的动态应用入口。
 
-`com.attson.template` 的 standalone 与签名 `.atpkg` 复用同一 Vue 编辑器、`attemplate-service` 和独立 `psd-bridge`，固定原位接管 `${app_data_dir}/ecommerce` 中的模板 SQLite、素材和批量缓存；其他未知应用仍使用 `${app_data_dir}/native-services/<appId>`。首次接管要求宿主 capability，service 持有 owner lock，经完整性校验后把 `migrating` 原子切换为永久 `owned`；失败不改用户数据，成功后宿主旧模板 command 与第二个 service 均拒绝访问，停用或卸载测试包也不恢复旧 owner。Host API 与 Rust 网关共同限制 `template.templates.*`、PSD/素材导入及批量注册、渲染、保存方法，文件与目录路径只在 token 解析后进入 service；公共模板、素材、source 和 output DTO 只暴露受限预览与不透明 ID。Linux x86_64 真实测试包已通过签名安装、PSD 导入、编辑保存、两图批量渲染、选中导出、双客户端共享和路径泄漏检查；五目标 workflow、固定 SDK、生产/测试签名隔离、精确十资产和 Catalog 包布局也已在本地验证。生产 Publisher 授权、两个正式 Release、Catalog 安装/升级/回滚生命周期及宿主内置实现删除仍分别留在 P2、P3。
+`com.attson.template` 的 standalone 与签名 `.atpkg` 复用同一 Vue 编辑器、`attemplate-service` 和应用自持的 `psd-bridge`。新数据只写 `${app_data_dir}/native-services/com.attson.template`，service 持有独占文件锁；不访问旧 `ecommerce`，不使用 takeover marker、旧库备份或迁移。Host API 与 Rust 网关共同限制项目、素材、设置、PSD 和批量方法；文件与目录路径只在一次性 token 解析后进入 service，公共 DTO 只暴露受限预览和不透明 ID。宿主不包含编辑器、渲染器、项目 SQLite owner 或 PSD sidecar。
+
+`com.attson.network` 通过 `host.network.diagnostics` 访问精确的 DNS、端口与 Ping 方法；参数和请求预算同时由 Host 与 service 校验。URL 分解属于应用 UI，系统 Ping 的进程等待与输出读取共用同一截止时间，子进程管道不得使超时失效。
+
+`com.attson.ai` 通过 `host.ai.chat` 使用受控提供商、模型、会话、消息、导入导出和附件方法。service 独占 `${app_data_dir}/native-services/com.attson.ai`，不读取旧 `ai` 或 `ai-attachments`；后台生成不依赖页面订阅。OpenAI 兼容、Anthropic 与 Ollama 提供商、SQLite 和附件逻辑只在 `attsontools/atai`。AI 的嵌套 service 事件在 Rust transport 解包后，仍经前端精确字段、序号、大小与错误码校验才发给 iframe。
 
 `com.attson.clipboard` 的独立版与插件版复用 `atclipboard-service`，固定原位接管 `${app_data_dir}/clipboard`，并通过 `host.clipboard.history` 的双层白名单访问。service 以生命周期锁和 `migrating / owned` marker 保证单一 owner；旧设置表为空时沿用历史默认值且不改写数据库，部分缺失或非法设置继续 fail closed。正式后台 watcher 通过同一已验签 service 可执行文件启动短生命周期 helper 读取系统剪贴板；父进程对整份文本、文件和图片快照设置固定时限，超时终止并回收 helper、清理随机临时文件，本轮失败不部分入库且不阻塞后续采集。公共图片条目不得返回 asset、数据库或缓存路径，预览只接受 PNG/JPEG/WebP base64 data URL 且整串不超过 2 MiB；列表单页最多 100 条。后台采集、三类恢复、暂停、保留策略、清空未收藏、停启、卸载、重装、升级和首启失败回滚已通过两版生产 Catalog 与真实 500 条旧库验证；Wayland 插件模式使用宿主 `--plugin-window` 命令激活签名 history 窗口。宿主旧 UI、SQLite owner、watcher、领域快捷键、commands 和固定窗口已删除；停用或卸载插件不触发宿主回退。
 
@@ -103,7 +78,7 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 
 - `usePluginStore` 从 Tauri registry 加载插件并生成动态 `Tool`；“应用管理”固定在侧栏平台分组，负责本地包预览、权限确认、安装、启停、卸载、筛选和历史查看。
 - 动态 `Tool` 按稳定 `appId` 归入下载、编辑、网络或实用分组，未知应用回退到实用；侧栏与命令面板均消费同一个 `Tool.group`，Catalog schema 不承载宿主导航分组。
-- 平台不再内置 `codec`、`text`、`generator`、`time`、`json`、`http`、`clipboard` 与 `aria2`；对应插件是这些工具在平台中的唯一入口。停用或卸载插件后，平台不提供回退版内置工具。
+- 平台不再内置任何业务工具；`codec`、`text`、`generator`、`time`、`json`、`http`、`clipboard`、`aria2`、`image`、`video`、`network`、`ai` 与 `template` 均为独立应用；对应插件是这些工具在平台中的唯一入口。停用或卸载插件后，平台不提供回退版内置工具。
 - `@attson/plugin-sdk` 定义 manifest、签名 canonical JSON、浏览器 Host bridge 和稳定错误；`atcodec`、`attext`、`atgenerator`、`attime` 与 `atjson` 通过 Vite host alias 在 Standalone Adapter 与 Plugin Adapter 间切换，各自共享独立版和插件版的 Vue UI 与核心逻辑。
 - `athttp` 与 `atclipboard` 同样通过 Vite adapter 复用 UI：独立版直接连接本地 service，插件版经 Host API 2.x 转发到相同 service。两者的生产 `0.1.0-alpha.2` 均已通过五目标 Release、Catalog 安装/升级/回滚和真实 Tauri 验收。
 
@@ -125,7 +100,7 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 ### Catalog 发布链
 
 - 独立应用的一个 tag 由受保护 `prod` Environment 构建五个目标，每个目标同时产生独立安装包和 Publisher 签名 `.atpkg`。普通应用的正式 Release 必须恰好包含十个非空资产；Aria2 还必须附带固定 SHA-256 的 `aria2-1.37.0-source.tar.gz`，共十一项。
-- `.github/catalog/apps.json` 是官方应用来源注册表，固定声明 `appId`、仓库、资产前缀、展示信息、Host API、权限和 Publisher secret 名。`.github/workflows/catalog.yml` 只接受注册表中的 `attsontools/*` 公开 Release，通过 `gh-proxy.com` 下载五个 `.atpkg`，逐包核对不可变 Release URL、文件名、目标、版本、Publisher Key、签名、Host API、权限、文件集合与 hash；Aria2 包还必须包含目标对应的 `ataria2-service`、`aria2c`、COPYING 和 OpenSSL notice，Template 包必须包含目标对应的 `attemplate-service`、`psd-bridge` 和 LICENSE，Video 包必须包含目标对应的 `atvideo-service`、`youtube-bridge`、QuickJS、runtime manifest、主许可证和三份第三方许可证，这些应用的额外文件都只允许位于已签名的 `ui/` 目录。
+- `.github/catalog/apps.json` 是官方应用来源注册表，固定声明 `appId`、仓库、资产前缀、展示信息、Host API、权限和 Publisher secret 名。`.github/workflows/catalog.yml` 只接受注册表中的 `attsontools/*` 公开 Release，通过 `gh-proxy.com` 下载五个 `.atpkg`，逐包核对不可变 Release URL、文件名、目标、版本、Publisher Key、签名、Host API、权限、文件集合与 hash；Aria2 包还必须包含目标对应的 `ataria2-service`、`aria2c`、COPYING 和 OpenSSL notice，Template 包必须包含目标对应的 `attemplate-service`、`psd-bridge`、LICENSE、第三方 notice 与 Pillow/PyInstaller/psd-tools 三份许可证；Network 包要求 service、LICENSE 和第三方 notice，AI 包还要求 background 生命周期，Video 包必须包含目标对应的 `atvideo-service`、`youtube-bridge`、QuickJS、runtime manifest、主许可证和三份第三方许可证，这些应用的额外文件都只允许位于已签名的 `ui/` 目录。
 - Catalog 发布器先离线验证已提交的 Root 和上一版 Catalog，再使用 Root 授权且处于有效窗口的 Catalog Signing Key 生成 7 天有效、严格递增的下一序列。首次发布从 `sequence: 1` 开始；已有应用只接受严格更高版本，首次接入的应用追加到 `apps` 且不得改写其他应用。
 - `.github/workflows/catalog-renew.yml` 每周一、周四续签 Catalog：递增序列并更新生成与过期时间，但必须逐字保留 `apps` 及其制品信息；续签只能使用 Root 当前授权且处于有效窗口的 Catalog Signing Key。
 - 发布和续签共享 `production-catalog` 并发组，且任一 `catalog/*` PR 未合并时都拒绝生成新候选，避免多个候选从同一序列分叉。
@@ -191,7 +166,7 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 - 起 composable：`useSidebarState` / `useLastTool` / `useTheme`
 - Naive UI ConfigProvider 切换主题
 - 渲染 `<AppShell>` + `<template v-else-if="selectedTool.id === '<id>'">` 分支
-- 以可信 adapter 把内置视频 URL 批次交给通用 Host activation coordinator
+- 通过通用 Host activation coordinator 路由动态应用之间的激活请求
 - 注册全局快捷键 `⌘\` / `⌘K`
 
 ### `src/composables/`
@@ -210,21 +185,9 @@ export function useTheme(
 
 `usePluginStore` 负责加载已安装应用、合并 Catalog、生成动态导航和驱动安装/升级/停启/卸载；独立应用自己的业务状态不进入宿主 composable。
 
-### `src/components/ecommerce/TemplateTool.vue`
-
-模板编辑器主组件。组合 5 个子组件：
-
-- `TemplateResourcePanel` —— 左侧资源面板，5 个 tab（文字 / 图片 / 素材 / 图层 / 模板）
-- `LayerTree` —— 图层树（资源 panel 的"图层"tab 内）
-- `TemplateCanvas` —— 中央画布（带选中框 / 手柄 / 拖拽）
-- `LayerProperties` —— 右侧属性面板（位置 / 外观 / 字段 / 字体 / 对齐 / 高级）
-- `BatchTaskPanel` —— 底部批量任务面板（按图层注入变体 → 1:1 笛卡尔展开）
-
-状态全部在 `TemplateTool.vue` 顶层 `project: ref<TemplateProject>`，下传不下推 —— 子组件只 emit 修改意图，由 `TemplateTool` 调用 `src/utils/ecommerceTemplate.ts` 中的纯函数返回新 project。
-
 ### `src/components/plugins/`
 
-- `ApplicationManager.vue` 展示内置工具、Catalog 应用、已安装应用和操作记录，并驱动远程安装、升级、停启与卸载。
+- `ApplicationManager.vue` 展示 Catalog 应用、已安装应用和操作记录，并驱动远程安装、升级、停启与卸载。
 - `PluginFrame.vue` 建立隔离 iframe 与 Host API session；带 `nativeService` 的应用先连接 supervisor，再通过 `plugin_native_service_request` 转发请求和 `plugin://native-service-event` 接收事件。
 - `pluginHost.ts` 校验 JSON-RPC、权限、超时和消息大小；`pluginProbe.ts` 根据 manifest 选择 Host API 1.x 或 2.x。
 - HTTP 编辑器 UI 与业务逻辑位于 `attsontools/athttp`，宿主不复制其组件或 Store。
@@ -236,14 +199,12 @@ export function useTheme(
 | 模块 | 职责 | 关键 command |
 |---|---|---|
 | `lib.rs` | 应用装配、通用 command 注册、Aria2 旧库 capability marker | `open_external_url` 等通用 command |
-| `ecommerce/` | 主图模板：PSD 导入 / 图层渲染 / 批量替换 | `import_psd_template` / `save·load·list·delete_ecommerce_template` / `run_batch_replace_tasks` |
-| `network/` | 网络诊断 | `ping_host` / `check_ports` / `resolve_dns` |
 | `updater/` | 自研更新：check / verify / download / apply | `updater_get_state` / `updater_check` / `updater_download` / `updater_apply` / `updater_cancel` |
 | `plugin/` | 签名包校验、staging/registry、Catalog、隔离资源协议、Host API 与 Native Service supervisor | `plugin_inspect_package` / `plugin_install_package` / `plugin_list_installed` / `plugin_set_enabled` / `plugin_uninstall` / `plugin_connect_native_service` / `plugin_native_service_request` |
 
 ### 应用运行时
 
-Video、Image 和 Aria2 的运行时只随各自独立应用发布，受签名包清单保护。宿主没有 runtime manifest、运行时下载或释放模块；主图模板退场前仍单独内嵌 PSD parser。通用 Linux 辅助窗口使用的 layer-shell 库继续随宿主分发。
+Template、Video、Image 和 Aria2 的运行时只随各自独立应用发布，受签名包清单保护。宿主没有业务 runtime manifest、运行时下载、释放模块或 PSD parser。Windows 更新归档仅保留空的旧 PSD 路径占位供旧 updater 验证，新 updater 不使用它。通用 Linux 辅助窗口使用的 layer-shell 库继续随宿主分发。
 
 ### 图片与录屏应用边界
 
@@ -253,21 +214,12 @@ Video、Image 和 Aria2 的运行时只随各自独立应用发布，受签名�
 
 通用文件保存和系统快捷键设置入口位于 `plugin::commands`。平台保留文本剪贴板能力；图片写入由图片应用自己实现。历史截图、钉图、录屏配置和缓存不读取、不迁移、不删除。生产包后端测试与剩余交互验收范围见 `docs/testing/image-production-packages.md` 和 `docs/testing/image-host-retirement.md`。
 
-### `src-tauri/src/ecommerce/`
-
-- `mod.rs` —— pub use；register_handlers
-- `models.rs` —— TemplateProject / TemplateLayer / TemplateAsset 结构
-- `commands.rs` —— `import_psd_template` / `save_ecommerce_template` / `list_ecommerce_templates` / `load_ecommerce_template` / `rename_ecommerce_template` / `delete_ecommerce_template` / `list_template_assets` / `delete_template_asset` / 批量导出系列
-- `psd_bridge.rs` —— release 调用安装目录内的 PyInstaller `psd-bridge` sidecar；debug 缺 sidecar 时可回退本机 Python
-- `render.rs` —— 把 `TemplateProject` 渲染成 PNG（用于批量导出）
-- `storage.rs` —— rusqlite 表创建 / CRUD
-
 ### `src-tauri/src/plugin/http_service.rs`
 
 - 只为已安装、已启用、带合法 `nativeService` 的应用启动或连接 service；入口文件仍由安装 registry 的 hash 契约约束。
 - 按 app 解析受控数据目录：HTTP 保持 `${app_data_dir}/http`，剪贴板使用 `${app_data_dir}/clipboard`，Aria2 使用 `${app_data_dir}/aria2`，主图模板使用全新的 `${app_data_dir}/native-services/com.attson.template`，其他应用使用 `${app_data_dir}/native-services/<appId>`；runtime 管理 endpoint/lease、并发启动、owned child 生命周期、版本协商、请求超时和稳定错误码。
 - `plugin_connect_native_service` 建立连接，`plugin_native_service_request` 代理 Host API 2.x 请求；service 事件带 `appId` 统一转发给 `PluginFrame`。
-- transport 只开放显式领域方法：HTTP 继续映射三项 `host.http.*` 权限，下载七个方法映射到 `host.download.tasks`，模板十三个项目方法映射到 `host.template.project`，抖音解析/抽取、小红书、B 站和 YouTube 五个方法映射到 `host.video.extract`；不提供任意 native service call。视频调用还按方法限制平台 URL host、精确参数字段及无凭证代理，并使用 35 秒 Host 请求预算给 service 内部 30 秒平台/runtime 超时留出稳定错误响应余量；未来 service 新增参数不会自动扩张既有权限。
+- transport 只开放显式领域方法：HTTP 继续映射三项 `host.http.*` 权限，下载七个方法映射到 `host.download.tasks`，模板项目、素材、设置与批量方法映射到 `host.template.project`，网络方法映射到 `host.network.diagnostics`，AI 方法映射到 `host.ai.chat`，抖音解析/抽取、小红书、B 站和 YouTube 五个方法映射到 `host.video.extract`；不提供任意 native service call。视频调用还按方法限制平台 URL host、精确参数字段及无凭证代理，并使用 35 秒 Host 请求预算给 service 内部 30 秒平台/runtime 超时留出稳定错误响应余量；未来 service 新增参数不会自动扩张既有权限。
 - 不实现 HTTP、下载或其他应用业务，也不持有业务 SQLite schema；业务状态均由各自版本化 service 拥有。
 
 ### `src-tauri/src/updater/`
@@ -296,7 +248,7 @@ Video、Image 和 Aria2 的运行时只随各自独立应用发布，受签名�
 
 - **逻辑模块** —— Vitest，colocated `*.test.ts`：composable / theme / utils / 插件 Host API、Catalog 与应用管理状态
 - **Vue SFC** —— 不写单元测试（不引 jsdom）；改动后人工目视回归
-- **后端 Rust** —— 模板模块、updater 模块，以及插件签名、target、路径、hash、原子激活、Native Service supervisor 与协议测试
+- **后端 Rust** —— updater 模块，以及插件签名、target、路径、hash、原子激活、Native Service supervisor 与协议测试
 - **插件** —— Vitest 覆盖动态导航、store 状态和 Host API；真实 Tauri 窗口已验证 Catalog HTTP 的唯一入口、Host API 2.x、停用和重新启用
 - **集成** —— HTTP 业务集成测试位于 `athttp`；宿主依赖 `cargo test --lib` 和真实 `pnpm tauri:dev` 流程验证桥接
 
@@ -402,9 +354,9 @@ Root 私钥保持离线，日常 Catalog 只使用 Root 授权的独立 Signing 
 
 生产 Catalog、升级回滚和真实旧库生命周期验证完成后，平台完整删除内置剪贴板 UI、SQLite owner、watcher、领域快捷键、commands 与固定窗口，只保留动态应用入口、service 桥接和签名辅助窗口。相比隐藏旧入口或保留兼容命令，完整退场避免宿主再次成为数据 owner，也确保停用或卸载插件不会触发不可见回退。
 
-### 2026-11-16 主图模板接管后永久退权旧 owner
+### 2026-12-02 新模板和 AI 使用全新应用数据
 
-`attemplate-service` 在原目录完成 SQLite、项目 JSON 和素材引用校验后写入永久 `owned` marker，宿主旧模板 command 即使插件停用或卸载也不自动恢复。相比复制旧库或保留可逆双 owner，该方案要求独立版与插件版共同承担恢复能力，但避免模板、素材和批量缓存形成两个可写副本。
+模板和 AI 的独立版与插件版共同连接 app-scoped service。两者从全新目录开始，独占锁避免双 owner；旧 `ecommerce`、`ai` 与 `ai-attachments` 不读取、不迁移、不删除。宿主对应业务实现完整删除，停用或卸载应用不会恢复旧 owner。
 
 ### 2026-11-16 跨应用跳转由 Host activation 队列协调
 

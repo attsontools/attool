@@ -1,6 +1,6 @@
 # AGENTS.md
 
-个人桌面工具箱（Tauri 2 + Vue 3 + Naive UI）。平台内置主图模板、网络、AI 对话（多提供商多模型 AI 助手：OpenAI 兼容 / Anthropic Claude / 本地 Ollama，流式 Markdown + 会话侧栏 + 模型热切换）。视频链接抽取、图片工具（含跨平台截图与录屏）、Aria2 下载、剪贴板、HTTP 请求、编码转换、文本工具、生成器、时间工具与 JSON 工具通过官方 Catalog 作为独立应用按需安装；Aria2、剪贴板与 HTTP 使用 Host API 2.x + Native/Data Service 复用原有本地数据。
+个人桌面应用平台（Tauri 2 + Vue 3 + Naive UI）。宿主只内置应用管理、导航、设置和更新；所有业务工具均通过官方 Catalog 作为独立应用按需安装。各应用仓库同时维护独立 Tauri 安装包和签名 `.atpkg`。宿主提供 Host API、验签安装、隔离资源、辅助窗口、快捷键、应用激活和 Native Service supervisor，不持有业务 UI、SQLite schema 或应用运行时。AI、图片、剪贴板等 background service 在页面关闭后继续处理。新 AI 和主图模板使用 app-scoped 全新数据目录，不读取、迁移或清理历史数据。
 
 ## 技术栈
 
@@ -14,7 +14,7 @@
 | 本地存储 | rusqlite（bundled SQLite） |
 | 图片与录屏 | Catalog `com.attson.image` + background Native Service；原生运行时随应用分发 |
 | 更新 | 自研 updater（Ed25519 签名 SHA256SUMS + 平台专用 apply 脚本，覆盖 mac/win/**Linux**） |
-| 外部命令 | PSD 解析器以 PyInstaller sidecar 随正式包分发；Video 与 Aria2 runtime 只随独立应用分发 |
+| 应用运行时 | PSD、Video、Image、Aria2 runtime 只随对应独立应用分发；宿主只带通用平台运行库 |
 
 ## 常用命令
 
@@ -42,7 +42,7 @@ pnpm test           # vitest run
 src/
 ├── App.vue                      # 顶层：theme switch + AppShell + 工具路由
 ├── main.ts                      # 仅引样式 + mount
-├── styles/                      # tokens.css（设计 token）/ reset.css / template-editor.css
+├── styles/                      # tokens.css（设计 token）/ reset.css
 ├── theme/index.ts               # Naive UI darkOverrides + lightOverrides
 ├── composables/                 # useTheme / useSidebarState / useLastTool / useUpdater
 │                                #   / useFileDrop
@@ -51,28 +51,18 @@ src/
 │   ├── shell/                   # 外壳：AppShell / Sidebar / Dashboard / ToolIcon
 │   │                            #   / SettingsModal / UpdateBanner
 │   ├── ui/                      # 通用原子：Panel / Kbd
-│   ├── plugins/                 # 应用管理、隔离 iframe、Host API 与 Catalog UI
-│   ├── ecommerce/               # 主图模板：TemplateTool + 5 子组件（图层树/属性/画布/资源/批量）
-│   ├── network/                 # 网络：URL 分解/Ping/端口/DNS
-│   └── ai/                      # AI 对话：AiChatTool（容器）+ AiSessionList + AiMessageList
-│                                #   / AiMessageBubble + AiComposer + AiModelPicker
-│                                #   / AiSettingsModal + AiSystemPromptDrawer
-│                                #   + aiApi.ts / markdown.ts（手写渲染器）/ useAiChat.ts（带测试）
-├── types/                       # tool.ts / ecommerceTemplate.ts 等
-└── utils/                       # ecommerceTemplate.ts 等
+│   └── plugins/                 # 应用管理、隔离 iframe、Host API 与 Catalog UI
+├── types/                       # 平台工具、应用包、Catalog 与生命周期类型
+└── utils/                       # 平台辅助逻辑
 
 src-tauri/
 ├── build.rs                     # 注入 ATTOOL_UPDATE_VERIFY_PUBLIC_KEY 到 OUT_DIR/verify_public_key.pem
 ├── src/lib.rs                   # 主入口 run() + command 注册 + Aria2 旧库接管标记
-├── src/ecommerce/               # 主图模板：commands / models / render / storage / psd_bridge
-├── src/network/                 # 网络诊断：commands / ping / port / dns
 ├── src/plugin/                  # .atpkg 验签 / Catalog / registry / 生命周期
 │                                #   / http_service（Host API 2.x 与 Native Service supervisor）
 ├── src/updater/                 # 自研 updater：mod / check / verify / download / keys / state
 │                                #   / commands / apply/{macos,windows,linux}
 │                                #   + scripts/{install-linux.sh, update-windows.bat}（embed）
-├── src/ai/                      # AI 对话：mod / models / storage(SQLite) / session（cancel handle）
-│                                #   / commands / providers/{openai,anthropic,ollama}（统一 trait）
 └── tauri.conf.json              # main 固定窗口 + 签名 plugin 辅助窗口
 
 .github/
@@ -89,15 +79,15 @@ docs/tasks/                      # 本地任务过程稿（intent / roadmap / sp
 
 **Mono Dark 默认 + Light 可切**，单一 emerald 主色，所有颜色 / 圆角 / 字号走 `var(--*)` token，圆角不超过 12px。详见 `docs/spec/ui-design-system.md`。
 
-## 加新工具的最小路径
+## 新增独立应用
 
-1. `src/types/tool.ts` 加 `ToolIconId` 枚举值
-2. `src/components/shell/ToolIcon.vue` 加对应 `<template v-else-if="name === '...'">` SVG
-3. `src/App.vue` 的 `tools[]` 数组加一项（`status: 'ready' | 'soon'`）
-4. `src/App.vue` 模板里 `<template v-else-if="selectedTool.id === '<id>'">` 加渲染分支
-5. 后端 Tauri 命令（如需）写到 `src-tauri/src/lib.rs` 或新 module，并在 `run()` 的 `invoke_handler` 注册
+1. 在独立仓库实现共享 UI、Standalone/Plugin Adapter，以及需要的 Native Service。
+2. 使用固定的 `@attson/plugin-sdk` 提交，产出五平台安装包和 Publisher 签名 `.atpkg`。
+3. 在 `.github/catalog/apps.json` 注册来源、权限与精确包策略；通过离线 Root ceremony 授权 Publisher。
+4. 如需新平台能力，在 Host API 和 Rust 网关增加精确权限、参数及响应校验；业务逻辑留在应用仓库。
+5. 使用 Catalog workflow 验证生产包并签名发布，按 appId 在 `pluginNavigation.ts` 配置导航分组和图标。
 
-无需碰 Sidebar / Dashboard —— 它们从 `tools[]` 自动派生。
+不要在 `App.vue` 注册新业务工具或添加内置渲染分支。`builtinTools` 只包含 `app-management`。
 
 ## 软件更新（v0.8.5 起自研）
 
@@ -109,8 +99,8 @@ docs/tasks/                      # 本地任务过程稿（intent / roadmap / sp
   - `verify.rs` 校验 `SHA256SUMS.sig`（Ed25519 detached）+ 匹配单文件 sha256
   - `download.rs` reqwest 流式下载，边下边算 sha，150ms 节流进度事件；支持 cancel + 断点复用（stage 目录同名文件校验过就跳过）
   - `apply/macos.rs` tar 解 `.app.tar.gz` + rename swap `.app.old` + `open` 拉起
-  - `apply/windows.rs` PowerShell Expand-Archive + embed `update-windows.bat`（timeout + 同步替换主程序和 PSD sidecar + start）
-  - `apply/linux.rs` embed `install-linux.sh`（等父进程死 + tar 解 + 同步替换主程序和 PSD sidecar / 失败走 `pkexec` 提权 + `setsid` 分离）
+  - `apply/windows.rs` PowerShell Expand-Archive + embed `update-windows.bat`（timeout + 替换主程序 + start）
+  - `apply/linux.rs` embed `install-linux.sh`（等父进程死 + tar 解 + 替换主程序 / 失败走 `pkexec` 提权 + `setsid` 分离）
 - UI：sidebar 底部齿轮打开 `SettingsModal`；内容区顶部显示 `UpdateBanner`；发现新版点"现在安装"触发 download + apply
 
 ### 密钥（Ed25519）
@@ -143,8 +133,8 @@ AT.Tool_<v>_arm64.deb
 
 AT.Tool_<v>_arm64.app.tar.gz    # updater 归档（macOS .app 打包）
 AT.Tool_<v>_amd64.app.tar.gz
-AT.Tool_<v>_amd64.exe.zip       # updater 归档（Windows exe + PSD sidecar）
-AT.Tool_<v>_amd64.tar.gz        # updater 归档（Linux 二进制 + PSD sidecar + layer-shell 运行库）
+AT.Tool_<v>_amd64.exe.zip       # updater 归档（Windows exe + 空的旧 updater 兼容占位）
+AT.Tool_<v>_amd64.tar.gz        # updater 归档（Linux 二进制 + layer-shell 运行库）
 AT.Tool_<v>_arm64.tar.gz
 
 ```
@@ -180,7 +170,6 @@ AT.Tool_<v>_arm64.tar.gz
 
 ## 已知遗留
 
-- `src-tauri/src/lib.rs` 还保留 `batch_add_logo` / `list_logo_presets` / `save_logo_preset` 命令，前端"电商图片处理"工具已下线（被主图模板替代）。要清理就把这些命令和相关 struct 一起删掉，并从 `invoke_handler` 列表移除
 - 字体没打包，依赖系统字体栈（`-apple-system / SF Pro Text / PingFang SC / Inter / Segoe UI`）
 - v0.8.4 及以前的用户**无法自动升到 v0.8.5**（老 tauri-plugin-updater 查 `latest.json`，已下线）—— 必须手动下载 v0.8.5 安装包装一次
 - v0.8.5 / v0.8.6 / v0.8.7 用户装机 updater 里 `body: null` 的 GitHub Releases JSON 解析失败，也**无法自动升到 v0.8.8+**（Rust 侧 body: String 不接受 null）—— 必须手动下载 v0.8.8 或更新版本装一次，之后 in-app 更新恢复
@@ -196,5 +185,8 @@ AT.Tool_<v>_arm64.tar.gz
 - 不要把 Video 内置 UI、解析 commands、平台 parser 或 yt-dlp/QuickJS runtime 加回来；视频只通过 Catalog 应用和 Native Service 提供
 - 不要把 HTTP 内置实现、宿主 HTTP SQLite owner 或旧 Tauri commands 加回来；HTTP 只通过 Catalog 应用、Host API 2.x 和 Native/Data Service 提供
 - 不要把图片、截图、钉图、录屏内置 UI、commands、快捷键、历史数据 owner 或 Tesseract/GStreamer runtime 加回来；图片只通过 Catalog 应用、Host API 2.x、通用辅助窗口与 background Native Service 提供
-- 不要把"电商图片处理"功能加回来（已弃，主图模板覆盖该场景）
+- 不要把 Network、AI、Template 的业务 UI、commands、数据 owner、提供商实现或 PSD runtime 加回宿主；它们只通过 Catalog 与 Native Service 提供
+- 不要把"电商图片处理"功能加回来（已弃，独立主图模板应用覆盖该场景）
 - 不要重新引入 `tauri-plugin-updater` / `tauri-plugin-process` —— 已被自研 updater 替代
+
+Windows updater archive 保留空的 `sidecar/psd-bridge.exe`，仅供 v0.8.44 旧 updater 检查路径；它不是可执行运行时，新 updater 不复制或调用它。不要重新打包实际 PSD bridge。
