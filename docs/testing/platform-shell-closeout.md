@@ -49,3 +49,17 @@ The Windows updater archive retains an empty `sidecar/psd-bridge.exe` solely bec
 The browser requires pairing, so this session has no interactive browser acceptance result. Linux packaged protocol tests and macOS packaged service tests do not establish Windows/macOS live provider UI behavior, real provider account behavior or Image capture/audio/device permissions. Existing Image-specific outstanding acceptance remains tracked separately. No assertion here treats those unavailable environments as tested.
 
 Final completion requires a verified Template production replacement, final integration, and a signed five-platform Host release with all twelve expected assets. The latest Host release at the time of this evidence is still `v0.8.63`.
+
+## Completion audit
+
+| Requirement | Acceptance evidence | Current gate |
+| --- | --- | --- |
+| Video extraction and source-close handoff | Production Catalog alpha.2, signed runtime package, Host RPC through the activation coordinator to the Aria2 handshake with exactly-once delivery | Verified; Host retirement is on main |
+| Network replacement | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged localhost DNS/TCP/Ping and lifecycle tests | Verified; Host retirement awaits final integration |
+| AI replacement and background processing | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged provider protocol matrix, disconnected-client completion and persisted reopening, cancel/error/retry and lifecycle tests | Verified; Host retirement awaits final integration |
+| Template replacement | Five-target baseline/candidate releases, signed Catalog candidate, actual packaged PSD/project/assets/batch/export and lifecycle tests | Pending alpha.7/alpha.8 official package acceptance and Catalog publication |
+| No historical data access | Fresh application data directories, production tests using generated temporary fixtures and unchanged controlled legacy sentinels, no legacy owner in Host startup | Verified for completed tests; Template production tests remain pending |
+| Pure platform shell | Source retirement checks, frontend/Catalog/Rust suites, built frontend and actual bundle audit, strict macOS signature verification | Verified on the implementation branch; refresh after final Catalog integration |
+| Production delivery | Integrated main commit and public five-target Host release, installed-key verification of signed checksums, exact twelve assets and all five update archive inventories | Pending; latest public Host is v0.8.63 |
+
+Green unit tests or a locally built replacement alone do not satisfy the Template or production delivery gates. The release audit must examine downloaded updater archives as well as published asset digests. Interactive and device acceptance limits above remain explicit in the final report.
