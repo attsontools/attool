@@ -7,7 +7,7 @@ Scope: retire Video, Network, AI and Template from AT Tool after independent rep
 - Root sequence 15 delegates `attson-network-2026-01`, `attson-ai-2026-01` and `attson-template-2026-01` to `com.attson`. Publisher private material is backed up offline and configured in production environments without appearing in logs.
 - Catalog sequence 38 preserves the existing ten applications and adds Network and AI at `0.1.0-alpha.2`. Baselines were `0.1.0-alpha.1`; Catalog PRs 132/135 and 133/136 passed package verification and were merged.
 - Each Network and AI release has exactly five standalone installers and five signed `.atpkg` files. The Catalog publisher validates all five packages per release, exact payload layouts, signatures, SHA-256, target, permissions and service identity.
-- Video already has verified production Catalog `0.1.0-alpha.2`, independent runtime and Video-to-Aria2 activation. The Host Video UI, parsers, commands and runtimes have been removed from main.
+- Video already has verified production Catalog `0.1.0-alpha.2` and an independent runtime. A Host integration test follows Video RPC acceptance through the real activation coordinator, closes the source session on navigation and delivers the queued download batch exactly once after the Aria2 session handshakes. The Host Video UI, parsers, commands and runtimes have been removed from main.
 
 ## Packaged lifecycle tests
 
@@ -17,13 +17,13 @@ Network and AI macOS arm64 production baselines/candidates passed installation, 
 
 AI's macOS packaged Ollama test covers streams, split UTF-8, token usage, cancel, provider error, retry, generation without any iframe subscriber and interrupted-state recovery. It exposed a Host wire-envelope mismatch; the new always-on transport regression test failed before the fix and passed afterward.
 
-The Linux arm64 AI baseline passed OpenAI-compatible, Anthropic and Ollama through a controlled TLS provider server in an isolated Ubuntu 24.04 container. The only client is closed midstream; generation completes and is recovered from persistent storage after reconnecting. All three protocols also passed discovery, cancellation, HTTP error handling, retry and graceful shutdown/restart. The temporary test CA is confined to the child process and never added to system trust. Reproduction lives in `attsontools/atai/scripts/verify-production-service.py`; it requires a package hash from prior signature verification.
+The Linux arm64 AI baseline and candidate passed OpenAI-compatible, Anthropic and Ollama through a controlled TLS provider server in an isolated Ubuntu 24.04 container. The only client is closed midstream; generation completes and is recovered from persistent storage after reconnecting. All three protocols also passed discovery, cancellation, HTTP error handling, retry and graceful shutdown/restart. The temporary test CA is confined to the child process and never added to system trust. Reproduction lives in `attsontools/atai/scripts/verify-production-service.py`; it requires a package hash from prior signature verification.
 
 ## Template release gate
 
 The first public Template package failed the real PSD acceptance test. The Python color-mode check depended on the string representation of an integer enum, which changed in newer Python. A regression reproduced this and passed after direct enum comparison.
 
-Every native Template build now generates a controlled 101x55 RGB/8 PSD and imports it with the actual packaged bridge. This stronger gate exposed a SciPy dynamic compatibility submodule missing from Linux PyInstaller output. The builder now collects that exact namespace; CI verification is pending. Failed tags are preserved and have not entered Catalog. The obsolete test using real user PSD paths was removed in favor of generated fixtures.
+Every native Template build now generates a controlled 101x55 RGB/8 PSD and imports it with the actual packaged bridge. This stronger gate exposed a SciPy dynamic compatibility submodule missing from Linux PyInstaller output. The builder now collects that exact namespace. Candidate `v0.1.0-alpha.6` passed all five native builds and was published with exactly ten nonempty assets. Its macOS arm64 official package passed Publisher signature, all payload hashes and immutable release asset size/SHA-256 validation. Baseline `v0.1.0-alpha.5` is still building; lifecycle acceptance remains pending. Failed tags are preserved and have not entered Catalog. The obsolete test using real user PSD paths was removed in favor of generated fixtures.
 
 Template production Catalog publication, full packaged PSD/project/assets/batch/export checks, lifecycle and final Host integration remain pending this gate.
 
@@ -33,7 +33,7 @@ The retirement branch contains only `app-management` in `builtinTools`. Business
 
 After the AI transport fix and current Catalog integration:
 
-- Frontend: 327 passed, 3 skipped.
+- Frontend: 328 passed, 3 skipped.
 - Rust: 243 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
 - Catalog publisher: 71 passed.
 - TypeScript/Vite build: passed; no business chunks.
