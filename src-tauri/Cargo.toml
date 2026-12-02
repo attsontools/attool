@@ -34,7 +34,6 @@ tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "multipart", "stream", "json"] }
 percent-encoding = "2"
 url = "2"
-kamadak-exif = "0.5"
 ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
 sha2 = "0.10"
 hex = "0.4"
@@ -43,16 +42,6 @@ futures-util = { version = "0.3", default-features = false, features = ["async-a
 fs2 = "0.4"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-core-graphics = "0.24"
-core-foundation = "0.10"
-
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
-gstreamer = "0.25.4"
-gstreamer-app = "0.25.2"
 libloading = "0.8"
-wl-clipboard-rs = "0.9"
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-xcap = "0.8"

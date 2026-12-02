@@ -18,7 +18,8 @@ attool 是一个个人使用的桌面工具集合，运行在 Tauri 2 上。前�
 - 剪贴板已完全外置为 `com.attson.clipboard`：`atclipboard` 独立版和官方 Catalog 插件复用同一 UI 与 `${app_data_dir}/clipboard`，由单一 background Native Service 持有历史、监听和快捷键。平台只保留 Host API 2.x、service supervisor、签名辅助窗口及通用系统剪贴板写入，不再包含内置剪贴板 UI、commands、SQLite owner 或固定历史/预览窗口。
 - Aria2 已完全外置为 `com.attson.aria2`：`ataria2` 独立版和官方 Catalog 插件复用同一 UI、`${app_data_dir}/aria2/aria2-tasks.sqlite3` 与固定 Aria2 runtime。平台只保留 Host API 2.x、service supervisor、包校验、动态入口、视频 activation 和旧根库 capability marker，不再包含内置下载 UI、commands、SQLite owner、事件或 aria2c runtime。
 - 视频链接抽取的 `com.attson.video` 独立版与签名插件复用同一 UI、`atvideo-service` 和独立 YouTube runtime，并可通过 Host activation 把链接交给动态 Aria2；生产 Publisher、五目标 Release、生产 Catalog、安装升级回滚与停启卸载重装生命周期均已验证，紧凑布局版 `0.1.0-alpha.2` 已进入 Catalog sequence 28。宿主内置视频入口及共享 runtime 在退场 PR 合入前继续保留。
-- 插件平台支持页面关闭后继续连接的 `background` Native Service，以及由 manifest 声明、宿主隔离承载的底部面板和居中对话框辅助窗口。后台连接首次失败或意外断开不会阻止平台启动，而会在应用仍启用时按有界退避自动恢复；停用、卸载和显式断开会停止恢复。应用入口和管理页会显示 `recovering` 等连接状态、稳定错误码与关联 ID。
+- 图片已外置为 `com.attson.image`：当前生产 Catalog 提供 `0.1.0-alpha.3`。宿主移除图片、截图、钉图和录屏的内置页面、commands、快捷键、固定窗口与 Tesseract/GStreamer runtime，只保留精确的 Image Host API、资源令牌、签名辅助窗口和后台服务监督。旧 `image` / `recording` 导航仅在应用已安装且启用时进入动态应用，否则留在首页；不自动安装，也不读取、迁移或清理历史图片数据。生产包的部分后端生命周期已验证，真实捕获、音频、系统权限和跨平台交互验收仍单独跟踪。
+- 插件平台支持页面关闭后继续连接的 `background` Native Service，以及由 manifest 声明、宿主隔离承载的底部面板、居中对话框、全屏浮层和钉图辅助窗口。后台连接首次失败或意外断开不会阻止平台启动，而会在应用仍启用时按有界退避自动恢复；停用、卸载和显式断开会停止恢复。应用入口和管理页会显示 `recovering` 等连接状态、稳定错误码与关联 ID。
 
 下面详列主要内置工具与 HTTP、剪贴板、Aria2 独立应用，其余见汇总表。
 
@@ -52,14 +53,13 @@ attool 是一个个人使用的桌面工具集合，运行在 Tauri 2 上。前�
 - 通过官方 Catalog 安装；启用后动态工具 ID 为 `plugin:com.attson.clipboard`，停用或卸载后入口消失，平台不提供内置回退或自动安装。
 - `atclipboard-service` 独占 `${app_data_dir}/clipboard`，页面关闭时仍采集文本、图片和文件；每轮系统剪贴板读取在可超时终止的短生命周期 helper 中完成，单次读取卡死只会放弃该轮，不会永久阻塞后续采集。`CommandOrControl+Alt+V` 由 service 持有并通过签名 `history` 辅助窗口打开历史面板，预览使用签名 `preview` 辅助窗口。
 - 插件 iframe 通过 `host.clipboard.history` 的六个历史方法和两个设置方法访问 service；公共 DTO、分页、文本截断与图片预览均有界，不暴露内部图片、数据库或缓存路径。
-- 宿主启动不打开、迁移、清理或删除剪贴板数据库，不注册领域快捷键，也不保留固定窗口或旧 Tauri commands。截图、钉图等通用系统图片剪贴板写入仍由宿主提供。
+- 宿主启动不打开、迁移、清理或删除剪贴板数据库，不注册领域快捷键，也不保留固定窗口或旧 Tauri commands。图片应用自行管理系统图片剪贴板写入，宿主保留通用文本剪贴板能力。
 
 ### 其余工具
 
 | 工具（id） | 能力 | 后端 |
 |---|---|---|
 | 视频链接抽取（`video-link`） | 抖音 / B站 / 小红书 / YouTube 链接与文案解析；YouTube 使用内置 yt-dlp + EJS + QuickJS | `douyin/bilibili/xhs/youtube.rs` |
-| 图片（`image`） | 统一捕获工作台（截图 / 录屏，截图选区支持标注与快捷 OCR）、压缩、格式转换、EXIF、OCR；OCR 内置 Tesseract 与中英日语言模型 | `imaging/`（含 xcap 截图）+ `recording.rs` |
 | 网络（`network`） | URL 分解、Ping、端口、DNS | `network/` |
 
 ## 不在范围内
@@ -91,16 +91,15 @@ attool 是一个个人使用的桌面工具集合，运行在 Tauri 2 上。前�
 
 正式包随主程序内置并按版本释放以下应用运行时，最终用户无需另行安装：
 
-- Tesseract 5.5.3，以及 `eng` / `chi_sim` / `chi_tra` / `jpn` 语言模型
 - `psd-bridge` sidecar 自带的 Python、`psd-tools`、yt-dlp 2026.10.21 与 yt-dlp-ejs 0.8.0
 - QuickJS-ng 0.17.0，用于 yt-dlp 的 YouTube JavaScript challenge
-- Linux Wayland 录屏所需的 GStreamer 插件与 libvpx；GStreamer 1.0 ABI 由 Deb 依赖保证
 
 这些文件释放到用户缓存中的版本化目录；缺失或损坏时从主程序内嵌内容自动重建。正式版不从系统 `PATH` 回退查找上述程序，也不在首次使用时联网下载组件。
 
 仍由系统提供的边界：
 
 - `pkexec`（Linux in-app 升级提权，一般随桌面环境自带）
-- PowerShell / `cmd`、`open` / `xdg-open`、`screencapture`、`ping`、桌面 Portal / PipeWire
+- PowerShell / `cmd`、`open` / `xdg-open`、`ping`
+- 图片应用所需的桌面 Portal / PipeWire，由图片应用对接和检测
 - 可选的本地 Ollama 服务
 - 网络访问 GitHub API（`api.github.com/repos/attson/attool/releases/latest`）和 Releases 静态资源，仅用于应用更新；可在 Settings 中关闭"启动时自动检查更新"

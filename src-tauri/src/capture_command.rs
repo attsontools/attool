@@ -1,4 +1,3 @@
-use crate::imaging::capture::{trigger_capture_overlay, trigger_recording_overlay};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -8,26 +7,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
-const CAPTURE_ARG: &str = "--capture";
 const PLUGIN_WINDOW_ARG: &str = "--plugin-window";
-const RECORDING_ARG: &str = "--recording";
-const SOCKET_FILE: &str = "attool-capture.sock";
+const SOCKET_FILE: &str = "attool-commands.sock";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommandRequest {
-    Capture,
     PluginWindow { app_id: String, window_id: String },
-    Recording,
 }
 
 impl CommandRequest {
     fn message(&self) -> Vec<u8> {
         match self {
-            Self::Capture => b"capture\n".to_vec(),
             Self::PluginWindow { app_id, window_id } => {
                 format!("plugin-window\t{app_id}\t{window_id}\n").into_bytes()
             }
-            Self::Recording => b"recording\n".to_vec(),
         }
     }
 }
@@ -41,16 +34,10 @@ impl Drop for ExternalCommandSocket {
 }
 
 fn requested_command_from_args(args: &[OsString]) -> Option<CommandRequest> {
-    if args.iter().any(|arg| arg == CAPTURE_ARG) {
-        Some(CommandRequest::Capture)
-    } else if args.iter().any(|arg| arg == RECORDING_ARG) {
-        Some(CommandRequest::Recording)
-    } else {
-        args.windows(2)
-            .find(|pair| pair[0] == PLUGIN_WINDOW_ARG)
-            .and_then(|pair| pair[1].to_str())
-            .and_then(parse_plugin_window_identity)
-    }
+    args.windows(2)
+        .find(|pair| pair[0] == PLUGIN_WINDOW_ARG)
+        .and_then(|pair| pair[1].to_str())
+        .and_then(parse_plugin_window_identity)
 }
 
 pub(crate) fn requested_command() -> Option<CommandRequest> {
@@ -80,18 +67,12 @@ pub(crate) fn forward_if_running(request: &CommandRequest) -> bool {
 
 fn parse_command_message(payload: &str) -> Option<CommandRequest> {
     let payload = payload.trim();
-    match payload {
-        "capture" => Some(CommandRequest::Capture),
-        "recording" => Some(CommandRequest::Recording),
-        _ => {
-            let mut parts = payload.split('\t');
-            match (parts.next(), parts.next(), parts.next(), parts.next()) {
-                (Some("plugin-window"), Some(app_id), Some(window_id), None) => {
-                    plugin_window_request(app_id, window_id)
-                }
-                _ => None,
-            }
+    let mut parts = payload.split('\t');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("plugin-window"), Some(app_id), Some(window_id), None) => {
+            plugin_window_request(app_id, window_id)
         }
+        _ => None,
     }
 }
 
@@ -113,10 +94,6 @@ fn plugin_window_request(app_id: &str, window_id: &str) -> Option<CommandRequest
 
 fn trigger_command(app: &AppHandle, request: CommandRequest) -> Result<(), String> {
     match request {
-        CommandRequest::Capture => {
-            trigger_capture_overlay(app);
-            Ok(())
-        }
         CommandRequest::PluginWindow { app_id, window_id } => {
             let runtime = app
                 .try_state::<crate::plugin::auxiliary_window::AuxiliaryWindowRuntime>()
@@ -124,10 +101,6 @@ fn trigger_command(app: &AppHandle, request: CommandRequest) -> Result<(), Strin
             tauri::async_runtime::block_on(runtime.open_external(app, &app_id, &window_id))
                 .map(|_| ())
                 .map_err(|error| format!("{}: {}", error.code, error.message))
-        }
-        CommandRequest::Recording => {
-            trigger_recording_overlay(app);
-            Ok(())
         }
     }
 }
@@ -181,33 +154,6 @@ pub(crate) fn schedule_initial_command(app: &AppHandle, request: CommandRequest)
     });
 }
 
-fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-' | '.' | ':'))
-    {
-        return value.to_string();
-    }
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn system_command(argument: &str) -> Option<String> {
-    let executable = std::env::current_exe().ok()?;
-    Some(format!(
-        "{} {argument}",
-        shell_quote(&executable.to_string_lossy()),
-    ))
-}
-
-pub fn system_capture_command() -> Option<String> {
-    system_command(CAPTURE_ARG)
-}
-
-pub fn system_recording_command() -> Option<String> {
-    system_command(RECORDING_ARG)
-}
-
 fn shortcut_settings_candidates(desktop: &str) -> Vec<(&'static str, &'static [&'static str])> {
     let desktop = desktop.to_ascii_lowercase();
     if desktop.contains("cosmic") {
@@ -252,10 +198,6 @@ mod tests {
     #[test]
     fn detects_external_command_arguments() {
         assert_eq!(
-            requested_command_from_args(&[OsString::from("attool"), OsString::from("--capture")]),
-            Some(CommandRequest::Capture)
-        );
-        assert_eq!(
             requested_command_from_args(&[
                 OsString::from("attool"),
                 OsString::from("--clipboard-history")
@@ -265,10 +207,6 @@ mod tests {
         assert_eq!(
             requested_command_from_args(&[OsString::from("attool")]),
             None
-        );
-        assert_eq!(
-            requested_command_from_args(&[OsString::from("attool"), OsString::from("--recording")]),
-            Some(CommandRequest::Recording)
         );
         assert_eq!(
             requested_command_from_args(&[
@@ -293,15 +231,7 @@ mod tests {
 
     #[test]
     fn parses_external_command_messages() {
-        assert_eq!(
-            parse_command_message("capture\n"),
-            Some(CommandRequest::Capture)
-        );
         assert_eq!(parse_command_message("clipboard-history\n"), None);
-        assert_eq!(
-            parse_command_message("recording\n"),
-            Some(CommandRequest::Recording)
-        );
         assert_eq!(
             parse_command_message("plugin-window\tcom.attson.clipboard\thistory\n"),
             Some(CommandRequest::PluginWindow {
@@ -317,13 +247,16 @@ mod tests {
     }
 
     #[test]
-    fn quotes_executable_paths_for_shell_commands() {
-        assert_eq!(shell_quote("/usr/bin/attool"), "/usr/bin/attool");
-        assert_eq!(
-            shell_quote("/home/user/AT Tool/attool"),
-            "'/home/user/AT Tool/attool'"
-        );
-        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+    fn rejects_retired_capture_and_recording_commands() {
+        for argument in ["--capture", "--recording"] {
+            assert_eq!(
+                requested_command_from_args(&[OsString::from("attool"), OsString::from(argument)]),
+                None
+            );
+        }
+        for payload in ["capture\n", "recording\n"] {
+            assert_eq!(parse_command_message(payload), None);
+        }
     }
 
     #[test]

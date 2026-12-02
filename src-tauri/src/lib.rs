@@ -1,54 +1,26 @@
+pub mod ai;
 mod bilibili;
 mod bundled_tools;
-mod clipboard;
 #[cfg(target_os = "linux")]
 mod capture_command;
-mod updater;
 mod douyin;
+pub mod ecommerce;
 mod embedded_runtime;
 #[cfg(target_os = "linux")]
 mod gpu_linux;
-pub mod ai;
-pub mod ecommerce;
-pub mod imaging;
 pub mod network;
-mod recording;
-mod recording_preview;
 mod plugin;
+mod updater;
 mod xhs;
 mod youtube;
 
 use ecommerce::{EcommerceStore, LegacyTemplateOwner};
-use serde::Serialize;
 use std::{fs, path::Path};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
-use tauri::{AppHandle, Manager, State, WindowEvent};
-
-/// 启动时全局快捷键注册的结果。注册失败(如快捷键被系统/其它应用占用)时记录错误文案,
-/// 供前端启动后查询并提示用户。
-#[derive(Default)]
-struct ShortcutRegisterState {
-    capture: std::sync::Mutex<Option<String>>,
-    recording: std::sync::Mutex<Option<String>>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShortcutRegisterErrors {
-    capture: Option<String>,
-    recording: Option<String>,
-}
-
-#[tauri::command]
-fn get_shortcut_register_errors(state: State<'_, ShortcutRegisterState>) -> ShortcutRegisterErrors {
-    ShortcutRegisterErrors {
-        capture: state.capture.lock().ok().and_then(|g| g.clone()),
-        recording: state.recording.lock().ok().and_then(|g| g.clone()),
-    }
-}
+use tauri::{AppHandle, Manager, WindowEvent};
 
 fn ensure_aria2_takeover_capability(app_data_dir: &Path) -> Result<(), String> {
     if !app_data_dir.join("aria2-tasks.sqlite3").is_file() {
@@ -115,8 +87,8 @@ const DOUYIN_MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac
 
 #[tauri::command]
 async fn extract_douyin_video(url: String) -> Result<douyin::DouyinVideoInfo, String> {
-    let video_id = douyin::extract_video_id(&url)
-        .ok_or_else(|| "URL 中未找到 video id".to_string())?;
+    let video_id =
+        douyin::extract_video_id(&url).ok_or_else(|| "URL 中未找到 video id".to_string())?;
 
     let share_url = format!("https://www.iesdouyin.com/share/video/{video_id}/");
     let client = reqwest::Client::builder()
@@ -296,37 +268,6 @@ mod external_url_tests {
     }
 }
 
-fn open_folder(folder: &str) -> Result<(), String> {
-    let path = Path::new(folder);
-    if !path.exists() {
-        return Err(format!("保存目录不存在：{folder}"));
-    }
-
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    #[cfg(target_os = "macos")]
-    command.arg(path);
-
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = std::process::Command::new("explorer");
-        command.arg(path);
-        command
-    };
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
-
-    command
-        .spawn()
-        .map_err(|error| format!("打开保存目录失败：{error}"))?;
-    Ok(())
-}
-
 pub(crate) fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "macos")]
@@ -340,11 +281,6 @@ pub(crate) fn show_main_window(app: &AppHandle) {
 }
 
 pub fn run() {
-    #[cfg(target_os = "linux")]
-    if clipboard::image_writer::run_x11_clipboard_owner_if_requested() {
-        return;
-    }
-
     #[cfg(target_os = "linux")]
     let external_command = capture_command::requested_command();
     #[cfg(target_os = "linux")]
@@ -407,13 +343,6 @@ pub fn run() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
 
             #[cfg(target_os = "linux")]
-            match clipboard::layer_shell::configure_capture_overlay(app.handle()) {
-                Ok(true) => eprintln!("截图录屏浮层已启用 Wayland layer-shell Overlay 层"),
-                Ok(false) => {}
-                Err(error) => eprintln!("{error}"),
-            }
-
-            #[cfg(target_os = "linux")]
             if let Err(error) = capture_command::start_listener(app.handle()) {
                 eprintln!("{error}");
             }
@@ -427,12 +356,11 @@ pub fn run() {
             let ecommerce_dir = app_data_dir.join("ecommerce");
             let ecommerce_owner = LegacyTemplateOwner::new(ecommerce_dir.clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            let ecommerce_store = EcommerceStore::new_for_legacy(ecommerce_dir, &ecommerce_owner)
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            let ecommerce_store =
+                EcommerceStore::new_for_legacy(ecommerce_dir, &ecommerce_owner)
+                    .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(ecommerce_owner);
             app.manage(ecommerce_store);
-            let shortcut_errors = ShortcutRegisterState::default();
-            app.manage(shortcut_errors);
 
             let ai_dir = app
                 .path()
@@ -448,7 +376,12 @@ pub fn run() {
             let ai_http_client = reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .build()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, format!("build reqwest client: {error}")))?;
+                .map_err(|error| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        format!("build reqwest client: {error}"),
+                    )
+                })?;
             app.manage(ai_http_client);
 
             let updater_stage_dir = app
@@ -457,7 +390,6 @@ pub fn run() {
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?
                 .join("updater");
             app.manage(updater::state::UpdaterState::new(updater_stage_dir));
-            app.manage(recording::RecordingStore::default());
             let plugin_dir = app
                 .path()
                 .app_data_dir()
@@ -505,8 +437,7 @@ pub fn run() {
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(catalog_runtime);
 
-            let show_item =
-                MenuItem::with_id(app, "show-main", "显示主窗口", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show-main", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
             TrayIconBuilder::with_id("main-tray")
@@ -531,32 +462,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_shortcut_register_errors,
             open_external_url,
+            plugin::commands::write_binary_file,
+            plugin::commands::open_system_shortcut_settings,
             resolve_douyin_url,
             extract_douyin_video,
             extract_xhs_note,
             extract_bilibili_video,
             extract_youtube_video,
-            recording::begin_recording_file,
-            recording::append_recording_chunk,
-            recording::finish_recording_file,
-            recording::cancel_recording_file,
-            recording::save_recording_file,
-            recording::discard_recording_file,
-            recording::recording_preview_url,
-            recording::present_recording_result,
-            recording::default_recording_path,
-            recording::open_recording_folder,
-            recording::get_recording_shortcut,
-            recording::set_recording_shortcut,
-            recording::get_native_recording_capabilities,
-            recording::prepare_native_recording,
-            recording::start_native_recording,
-            recording::pause_native_recording,
-            recording::resume_native_recording,
-            recording::stop_native_recording,
-            recording::cancel_native_recording,
             ai::commands::ai_list_providers,
             ai::commands::ai_upsert_provider,
             ai::commands::ai_delete_provider,
@@ -628,25 +541,6 @@ pub fn run() {
             ecommerce::commands::import_template_asset_from_path,
             ecommerce::commands::run_batch_replace_tasks,
             ecommerce::commands::save_batch_replace_outputs,
-            imaging::commands::compress_images,
-            imaging::commands::convert_images,
-            imaging::commands::read_image_exif,
-            imaging::commands::strip_image_exif,
-            imaging::commands::write_binary_file,
-            imaging::commands::ocr_image,
-            imaging::commands::ocr_capture_overlay,
-            imaging::commands::capture_screen,
-            imaging::commands::get_capture_shortcut,
-            imaging::commands::set_capture_shortcut,
-            imaging::commands::open_system_shortcut_settings,
-            imaging::commands::open_capture_overlay,
-            imaging::commands::mark_capture_overlay_ready,
-            imaging::commands::set_capture_overlay_input_region,
-            imaging::commands::close_capture_overlay,
-            imaging::commands::commit_capture_overlay,
-            imaging::commands::pin_capture_overlay,
-            imaging::commands::copy_pin_image,
-            imaging::commands::copy_pin_to,
             network::commands::ping_host,
             network::commands::check_ports,
             network::commands::resolve_dns

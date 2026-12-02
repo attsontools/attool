@@ -6,19 +6,16 @@
 
 | 工具 | 说明 |
 |---|---|
-| **Aria2 下载** | shell out 到本机 `aria2c`，多连接 / 分片 / 批量 URL / 实时进度 |
 | **主图模板** | PSD 导入（`psd-tools` 桥接）+ 字段占位 `{{key}}` + 笛卡尔展开批量导出 PNG |
-| **剪贴板** | 剪贴板历史记录，图片 / 文本预览，Paste 风格快速恢复，快捷键可自定义 |
 | **视频链接抽取** | 抖音 / B站 / 小红书 / YouTube 视频链接与文案解析 |
-| **图片** | 截图与录屏统一捕获工作台、压缩、格式转换、EXIF 读取/去除、标注、OCR |
 | **网络** | URL 分解、Ping、端口检查、DNS 查询 |
 | **AI 对话** | 多提供商多模型 AI 助手：OpenAI 兼容 / Anthropic Claude / 本地 Ollama，流式 Markdown + 会话侧栏 + 模型热切换 |
 
-HTTP 请求、编码转换、文本工具、生成器、时间工具与 JSON 工具已拆分为独立应用，可在平台的“应用管理”中按需安装；独立安装包与平台插件包分别由对应应用仓库发布。
+图片工具、Aria2 下载、剪贴板、HTTP 请求、编码转换、文本工具、生成器、时间工具与 JSON 工具已拆分为独立应用，可在平台的“应用管理”中按需安装；独立安装包与平台插件包分别由对应应用仓库发布。
 
 HTTP 请求应用提供 HTTP / SSE / WebSocket、多 tab、历史、环境变量、集合、OpenAPI、cURL 和 multipart 调试。平台通过 Host API 2.x 连接应用自带的 Native/Data Service，沿用原 `${app_data_dir}/http/http.sqlite3` 数据；停用或卸载应用不会恢复隐藏的内置 HTTP。
 
-截图支持全平台：macOS 用系统 `screencapture`，Linux / Windows 用 xcap。录屏通过系统屏幕来源选择器捕获画面，可组合系统音频与麦克风，停止后预览并保存。默认全局快捷键为 `CommandOrControl+Shift+R`，首次按下开始选择录制来源，录制中再次按下停止。
+图片工具通过 Catalog 应用 `com.attson.image` 提供截图、钉图、录屏、标注、压缩、转换、EXIF 和 OCR。宿主只保留 Host API、签名辅助窗口、受控快捷键和后台服务管理；未安装、停用或卸载后不提供内置回退，也不自动安装。关闭应用页面后后台服务继续运行，旧截图、录屏配置和缓存不读取、不迁移、不清理。
 
 ## 下载安装
 
@@ -42,7 +39,6 @@ HTTP 请求应用提供 HTTP / SSE / WebSocket、多 tab、历史、环境变量
 
 | 依赖 | 用途 | 安装 |
 |---|---|---|
-| `aria2c` | 下载工具调用 | `brew install aria2` / `apt install aria2` / `choco install aria2` |
 | `pkexec` | Linux in-app 升级提权（一般随桌面环境自带） | `apt install policykit-1` |
 | `ollama serve`（可选） | 本地 AI 对话 provider | https://ollama.com/download |
 
@@ -79,17 +75,9 @@ python3 -m pip install -r src-tauri/python/requirements-build.txt
 
 **dev build 里 updater 自动禁用**（`build.rs` 找不到 `ATTOOL_UPDATE_VERIFY_PUBLIC_KEY` 环境变量，公钥文件为空，客户端不会误拉线上升级）。
 
-### Linux 截图依赖
+### Linux 辅助窗口
 
-浮层截图在 Linux 上通过 [xcap](https://github.com/nashaofu/xcap) 实现，编译时需要以下开发库：
-
-```bash
-sudo apt install libxcb1-dev libxrandr-dev libdbus-1-dev \
-                 libpipewire-0.3-dev libgbm-dev clang
-```
-
-- **X11 会话**：截图与窗口枚举全功能可用。
-- **Wayland 会话**：截图走 `xdg-desktop-portal`（每次会弹权限确认，且比 X11 慢），部分合成器/场景可能失败——失败时会提示改用 X11 会话；窗口枚举在 Wayland 下降级为不可用（区域选择仍正常）。
+宿主的通用 Wayland 辅助窗口需要 `libgtk-layer-shell0`，Deb 包会声明此依赖。图片应用的截图、录屏、OCR 及相应原生运行时由 `atimage` 仓库构建和分发，宿主不再依赖 xcap、Tesseract 或 GStreamer。
 
 更多上下文：
 

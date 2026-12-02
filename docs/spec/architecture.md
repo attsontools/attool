@@ -7,10 +7,10 @@
 │  Vue 3 SFC（src/）                                       │
 │  ├─ App.vue          主路由壳 + theme + 平台装配           │
 │  ├─ shell/*          AppShell / Sidebar / Dashboard /     │
-│  │                   Dashboard / SettingsModal /           │
+│  │                   SettingsModal /                       │
 │  │                   UpdateBanner / ...                    │
 │  ├─ ui/*             Panel / Kbd                          │
-│  ├─ <5 工具>/*       image / network / douyin /            │
+│  ├─ <4 工具>/*       network / douyin /                    │
 │  │                   ecommerce / ai                       │
 │  │                   （懒加载）                             │
 │  ├─ composables/*    useTheme / useSidebarState /         │
@@ -27,9 +27,6 @@
 │  ├─ build.rs         注入 updater 公钥 → OUT_DIR/*.pem     │
 │  ├─ lib.rs           run() + command 注册 + 接管标记       │
 │  ├─ embedded_runtime / bundled_tools  内置运行时释放与定位 │
-│  ├─ clipboard/       系统图片剪贴板写入 + capture 浮层     │
-│  ├─ imaging/         压缩/转换/EXIF/OCR/截图（xcap）       │
-│  ├─ recording.rs    录屏分块缓存 / 保存 / 清理             │
 │  ├─ ecommerce/       模板 render / storage / psd_bridge   │
 │  ├─ network/         ping / port / dns                    │
 │  ├─ updater/         自研更新：check / verify / download / │
@@ -38,14 +35,12 @@
 │  │                   自定义协议 / Host API / service 代理   │
 │  └─ *.rs             douyin·bili·xhs·yt                   │
 │                                                          │
-│           ↕ Command::new / xcap / reqwest                │
+│           ↕ Command::new / reqwest                        │
 │                                                          │
 │  内置运行时 / 系统能力                                     │
-│  ├─ tesseract             内嵌并释放到版本化缓存           │
 │  ├─ psd-bridge sidecar    Python + psd-tools + yt-dlp    │
-│  ├─ QuickJS / GStreamer plugins  YouTube / Linux 录屏    │
-│  ├─ xcap / core-graphics  屏幕截图                        │
-│  ├─ gtk-layer-shell  Wayland capture overlay 定位         │
+│  ├─ QuickJS              YouTube challenge                │
+│  ├─ gtk-layer-shell  Wayland plugin overlay 定位         │
 │  ├─ pkexec           Linux 升级提权（updater）             │
 │  └─ open / explorer / xdg-open    打开文件夹              │
 └──────────────────────────────────────────────────────────┘
@@ -55,7 +50,7 @@
 
 - **请求-响应：** `invoke<T>('command_name', { arg })` （`@tauri-apps/api/core`）
 - **流式事件：** Rust `app_handle.emit("event-name", payload)` → 前端 `listen<T>('event-name', cb)`
-  - `capture-overlay-init` / `capture-failed`（统一捕获浮层）、`capture-overlay-recording-toggle`（录屏快捷键切换 / 停止）、`recording://completed` / `recording://native-error`（录屏结果与原生错误）、`updater://state`（自研 updater 状态机推送）、`plugin://native-service-event`（Native Service 事件统一转发）等
+  - `updater://state`（更新状态）、`plugin://native-service-event`（应用 service 事件）、`plugin://shortcut-activate`（已授权应用快捷键激活）。截图、录屏状态归属独立应用，不再使用宿主领域事件。
 - **错误：** Rust 命令返回 `Result<T, String>`，前端 `try { await invoke(...) } catch (e)` 捕获
 
 ## 状态分层
@@ -66,7 +61,7 @@
 | 浏览器持久 | `localStorage` | sidebar 折叠状态、上次打开工具、主题、属性面板折叠 |
 | 应用持久 | rusqlite（Tauri data dir） | 模板项目 / 素材库、插件 registry 与管理历史 |
 | updater 缓存 | 文件（`app_cache_dir/updater/`） | 已下载但未 apply 的 archive stage |
-| 临时 | Tauri runtime State | 录屏分块文件 / Wayland 原生录制 session（`RecordingStore`）、Updater 状态机 `UpdaterState`、插件 registry/runtime 与 Native Service supervisor |
+| 临时 | Tauri runtime State | Updater 状态机 `UpdaterState`、插件 registry/runtime 与 Native Service supervisor |
 
 HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`、`${app_data_dir}/clipboard/clipboard_history.sqlite3`、`${app_data_dir}/aria2/aria2-tasks.sqlite3`，但不属于宿主 rusqlite 状态。对应 Native/Data Service 独占数据库、迁移和领域状态；平台只把原数据目录交给已验签 service。停用或卸载插件默认保留数据，平台启动不打开、改写或删除这些数据库。Aria2 旧根库只作为 service 的迁移源，宿主仅在其存在时写 capability marker。
 
@@ -244,9 +239,6 @@ export function useTheme(
 | 模块 | 职责 | 关键 command |
 |---|---|---|
 | `lib.rs` | 应用装配、通用 command 注册、Aria2 旧库 capability marker | `open_external_url` 等通用 command |
-| `clipboard/` | 截图/钉图共用的跨平台系统图片剪贴板写入，以及 Linux capture overlay layer-shell | 无领域 command |
-| `imaging/` | 图片压缩 / 转换 / EXIF / OCR / 截图与统一捕获浮层 | `compress_images` / `convert_images` / `read·strip_image_exif` / `ocr_image` / `ocr_capture_overlay` / `capture_screen` / `open·commit·pin_capture_overlay` / `get·set_capture_shortcut` |
-| `recording.rs` / `recording_preview.rs` | 录屏快捷键、Web 分块缓存、Wayland 来源准备 / 区域裁剪 / 编码控制、完成结果交接、只读 Range 预览、保存与清理 | `get·set_recording_shortcut` / `prepare·start·pause·resume·stop·cancel_native_recording` / `begin·append·finish_recording_file` / `present_recording_result` / `recording_preview_url` / `save·discard_recording_file` / `default_recording_path` |
 | `ecommerce/` | 主图模板：PSD 导入 / 图层渲染 / 批量替换 | `import_psd_template` / `save·load·list·delete_ecommerce_template` / `run_batch_replace_tasks` |
 | `network/` | 网络诊断 | `ping_host` / `check_ports` / `resolve_dns` |
 | `updater/` | 自研更新：check / verify / download / apply | `updater_get_state` / `updater_check` / `updater_download` / `updater_apply` / `updater_cancel` |
@@ -255,19 +247,20 @@ export function useTheme(
 
 ### 内置运行时
 
-- `runtime-manifest.json` 固定 Tesseract、tessdata、yt-dlp、yt-dlp-ejs、QuickJS-ng 与 Linux GStreamer ABI 的版本和来源校验值；Aria2 runtime 由 `ataria2` 自己发布，不进入宿主 manifest。
+- `runtime-manifest.json` 仅固定视频工具仍需的 yt-dlp、yt-dlp-ejs 与 QuickJS-ng 的版本和来源校验值；Aria2 runtime 由 `ataria2` 自己发布，不进入宿主 manifest。
 - CI 在五个发布目标编译前准备并 smoke-test 对应资产；`build.rs` 只在 release 构建中要求资产完整，并把文件生成为 `include_bytes!` 定义嵌入主程序。
 - `embedded_runtime.rs` 把各运行时释放到用户缓存的 `attool/runtime/<name>/<version>/`。文件按内容校验，经同目录临时文件原子落盘；损坏文件会自动修复，旧版本目录尽力清理。
 - 正式版只使用内置运行时；debug 可通过 `ATTOOL_*` 环境变量指定开发程序，缺省时允许使用系统 `PATH`。
-- OCR 始终传入私有 `tessdata` 目录，只接受界面公开的语言组合。YouTube 与 PSD 导入复用同一个 PyInstaller sidecar，但使用独立调用模式和 JSON 输出。
-- Linux Wayland 录屏在 `gst::init()` 前设置私有插件目录和 registry；Deb 继续声明 GStreamer 核心 ABI 与基础包依赖。
+- YouTube 与 PSD 导入复用同一个 PyInstaller sidecar，但使用独立调用模式和 JSON 输出。
 - 内置组件不自行更新，也不在首次调用时下载；它们只随通过 SHA256SUMS 和 Ed25519 校验的 AT Tool 更新升级。
 
-**截图跨平台策略**（`imaging/capture.rs` + `windows.rs`）：macOS 走 `screencapture` + CoreGraphics 窗口枚举；Linux / Windows 走 `xcap`（`Monitor::capture_image` 截屏、`Window::all` 枚举）。浮层背景帧存为 BMP（无压缩，避免 PNG deflate 的秒级延迟）。Wayland 会话下 xcap 走 xdg-desktop-portal，可能弹权限 / 部分场景失败，窗口枚举降级为空列表（区域选择仍可用）。
+### 图片与录屏应用边界
 
-截图确认会先把合成 PNG 保存到缓存，再写入系统图片剪贴板；只有剪贴板写入成功才关闭浮层，失败时保留浮层并向用户报错。COSMIC Wayland/XWayland 会话通过独立 X11 owner 发布图片：候选 owner 完成初始化后才替换旧 owner，瞬时启动失败会有限重试，全部失败则保留旧 owner 并返回错误。
+`com.attson.image` 的签名 `.atpkg` 携带 UI、`atimage-service`、Tesseract、语言模型和平台需要的录屏运行时。宿主只验证包和请求，管理后台连接、隔离资源、快捷键与 manifest 声明的 `fullscreenOverlay` / `floatingPin` 等辅助窗口，不实现压缩、OCR、截图选区或录制状态机。
 
-**统一截图 / 录屏浮层**（`CaptureOverlay.vue` + `imaging/capture.rs` + `recording.rs`）：浮层默认截图，顶部可切换录屏；截图选区工具栏可通过 `ocr_capture_overlay` 识别不含标注的原始选区，固定使用 `eng+chi_sim`，识别结果在浮层内可编辑，只在用户点击复制时写入文本剪贴板，不提交截图也不关闭浮层。录屏支持区域 / 窗口 / 全屏，区域复用自由框选、移动和八方向缩放。Web MediaRecorder 路径在浮层内保留系统媒体流，用 Canvas 按源像素裁剪后再录制；Linux Wayland 先通过 Portal / PipeWire 准备来源和首帧，用户确认区域后由 GStreamer 按 `videocrop → videoscale → VP8/WebM` 开始编码。倒计时、选区边框和控制条只存在于透明浮层，边框与控制条放在裁剪范围外；停止后通过 `recording://completed` 回到主窗口的预览与保存流程。预览使用仅绑定 `127.0.0.1`、随机令牌保护的只读 HTTP Range 流，不使用 Linux WebKitGTK 无法播放的 Tauri `asset://` 媒体地址，也不把完整录屏读入前端内存。Wayland 原生路径不支持音频，窗口来源不可用时必须禁用，不退化为全屏。
+宿主只固定创建 `main` 窗口。辅助窗口从已验签的应用 entry 动态创建；页面关闭后 background service 保持连接，停用、卸载、升级和回滚继续走平台生命周期。旧捕获 CLI、图片命令、固定 capture/pin 窗口、配置读写和录屏缓存 owner 均已移除；Linux 外部命令只保留通用 `--plugin-window` 激活，并使用 `attool-commands.sock`。
+
+通用文件保存和系统快捷键设置入口位于 `plugin::commands`。平台保留文本剪贴板能力；图片写入由图片应用自己实现。历史截图、钉图、录屏配置和缓存不读取、不迁移、不删除。生产包后端测试与剩余交互验收范围见 `docs/testing/image-production-packages.md` 和 `docs/testing/image-host-retirement.md`。
 
 ### `src-tauri/src/ecommerce/`
 

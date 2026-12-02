@@ -4,8 +4,6 @@
   "description": "Default desktop permissions for AT Tool",
   "windows": [
     "main",
-    "capture-overlay",
-    "capture-pin-*",
     "plugin-aux-*"
   ],
   "permissions": [
@@ -22,8 +20,6 @@
     "dialog:default",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
-    "clipboard-manager:allow-read-image",
-    "clipboard-manager:allow-write-image",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
     "global-shortcut:allow-is-registered"

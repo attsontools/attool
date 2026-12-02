@@ -16,11 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15,         target: aarch64-apple-darwin,      vcpkg: arm64-osx,   label: macos-arm64 }
-          - { os: macos-15-intel,   target: x86_64-apple-darwin,       vcpkg: x64-osx,     label: macos-x64   }
-          - { os: ubuntu-24.04,     target: x86_64-unknown-linux-gnu,  vcpkg: x64-linux,   label: linux-x64   }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, vcpkg: arm64-linux, label: linux-arm64 }
-          - { os: windows-latest,   target: x86_64-pc-windows-msvc,    vcpkg: x64-windows-static, label: windows-x64 }
+          - { os: macos-15,         target: aarch64-apple-darwin,      label: macos-arm64 }
+          - { os: macos-15-intel,   target: x86_64-apple-darwin,       label: macos-x64   }
+          - { os: ubuntu-24.04,     target: x86_64-unknown-linux-gnu,   label: linux-x64   }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, label: linux-arm64 }
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc,    label: windows-x64 }
     runs-on: ${{ matrix.os }}
     environment: prod
     env:
@@ -63,16 +63,9 @@ jobs:
             build-essential \
             file \
             wget \
-            libpipewire-0.3-dev \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
-            gstreamer1.0-tools \
-            gstreamer1.0-plugins-good \
             patchelf \
             libgbm-dev \
             clang \
-            libxcb1-dev \
-            libxrandr-dev \
             libdbus-1-dev
 
       - name: Install Rust toolchain
@@ -100,51 +93,6 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: src-tauri/python/requirements-build.txt
-
-      - name: Set up pinned vcpkg
-        uses: lukka/run-vcpkg@v11
-        with:
-          vcpkgGitCommitId: 67972e92edd181d433927b42d8ab4bfa52ac164a
-          runVcpkgInstall: false
-
-      - name: Restore pinned native runtimes
-        id: native-runtime-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ runner.temp }}/attool-vcpkg
-          key: native-runtimes-v1-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('src-tauri/vcpkg.json', 'src-tauri/runtime-manifest.json') }}
-
-      - name: Build pinned native runtimes
-        if: steps.native-runtime-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          INSTALL_ROOT="${RUNNER_TEMP}/attool-vcpkg"
-          "$VCPKG_ROOT/vcpkg" install \
-            --triplet "${{ matrix.vcpkg }}" \
-            --x-manifest-root=src-tauri \
-            --x-install-root="$INSTALL_ROOT"
-          PREFIX="$INSTALL_ROOT/${{ matrix.vcpkg }}"
-          TESSERACT=$(find "$PREFIX/tools/tesseract" -maxdepth 2 -type f \( -name tesseract -o -name tesseract.exe \) | head -1)
-          test -n "$TESSERACT"
-
-      - name: Configure pinned native runtimes
-        shell: bash
-        run: |
-          INSTALL_ROOT="${RUNNER_TEMP}/attool-vcpkg"
-          PREFIX="$INSTALL_ROOT/${{ matrix.vcpkg }}"
-          TESSERACT=$(find "$PREFIX/tools/tesseract" -maxdepth 2 -type f \( -name tesseract -o -name tesseract.exe \) | head -1)
-          test -n "$TESSERACT"
-          echo "ATTOOL_TESSERACT_PATH=$TESSERACT" >> "$GITHUB_ENV"
-          echo "ATTOOL_NATIVE_RUNTIME_PREFIX=$PREFIX" >> "$GITHUB_ENV"
-
-      - name: Save pinned native runtimes
-        if: steps.native-runtime-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ${{ runner.temp }}/attool-vcpkg
-          key: ${{ steps.native-runtime-cache.outputs.cache-primary-key }}
 
       - name: Install PSD sidecar build dependencies
         shell: bash

@@ -59,17 +59,10 @@ fn generate_bundled_tools(runtime_root: &Path) {
     }
 
     let mut generated = String::new();
-    let mut runtimes = vec![
-        ("TESSERACT", "tesseract", executable_path("tesseract")),
+    let runtimes = [
         ("QUICKJS", "quickjs", executable_path("qjs")),
         ("NOTICES", "notices", "THIRD_PARTY_NOTICES.md".to_string()),
     ];
-    if std::env::var("TARGET")
-        .map(|target| target.contains("linux"))
-        .unwrap_or(false)
-    {
-        runtimes.push(("GSTREAMER", "gstreamer", "plugins".to_string()));
-    }
     for (constant, directory, entrypoint) in runtimes {
         let root = runtime_root.join(directory);
         let version =

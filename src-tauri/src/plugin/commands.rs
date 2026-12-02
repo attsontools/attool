@@ -8,10 +8,39 @@ use std::{
 #[cfg(debug_assertions)]
 use std::fs;
 
+use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
+
+#[tauri::command]
+pub async fn write_binary_file(path: String, base64: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&base64)
+            .map_err(|error| format!("Base64 解码失败：{error}"))?;
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建目录失败：{error}"))?;
+            }
+        }
+        std::fs::write(&path, bytes).map_err(|error| format!("写入文件失败：{error}"))
+    })
+    .await
+    .map_err(|error| format!("写入任务异常：{error}"))?
+}
+
+#[tauri::command]
+pub fn open_system_shortcut_settings() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        return crate::capture_command::open_shortcut_settings();
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("当前平台无需配置系统快捷键".to_string())
+}
 
 use super::{
     auxiliary_window::{AuxiliaryWindowError, AuxiliaryWindowRuntime},

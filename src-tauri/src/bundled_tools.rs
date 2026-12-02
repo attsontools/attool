@@ -11,19 +11,10 @@ fn cache_root() -> std::path::PathBuf {
         .join("runtime")
 }
 
-pub fn tesseract() -> Result<MaterializedRuntime, String> {
-    materialize(&cache_root(), &TESSERACT)
-}
-
 pub fn quickjs() -> Result<MaterializedRuntime, String> {
     materialize(&cache_root(), &QUICKJS)
 }
 
 pub fn notices() -> Result<MaterializedRuntime, String> {
     materialize(&cache_root(), &NOTICES)
-}
-
-#[cfg(target_os = "linux")]
-pub fn gstreamer() -> Result<MaterializedRuntime, String> {
-    materialize(&cache_root(), &GSTREAMER)
 }
