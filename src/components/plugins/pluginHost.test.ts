@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AppActivationError } from './appActivation';
+import { AppActivationError, createAppActivationCoordinator } from './appActivation';
 import { createPluginHostSession, type HostMessagePort, type HostRpcMessage } from './pluginHost';
 import type { InstalledPlugin } from './types';
 
@@ -156,6 +156,68 @@ async function flush() {
 }
 
 describe('plugin host session', () => {
+  it('delivers a queued Video download batch to Aria2 after navigation closes the source session', async () => {
+    const sourcePort = new FakePort();
+    const targetPort = new FakePort();
+    const navigate = vi.fn(() => source.terminate());
+    const coordinator = createAppActivationCoordinator({
+      resolveTarget: () => ({ installed: true, enabled: true, available: true }),
+      navigate,
+      createId: () => 'video-download-1'
+    });
+    const source = createPluginHostSession({
+      app: video,
+      port: sourcePort,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      activateApp: coordinator.accept
+    });
+    const payload = {
+      version: 1, kind: 'download.urls',
+      urls: ['https://example.com/video.mp4', 'https://example.com/audio.m4a']
+    };
+    sourcePort.receive({
+      jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: video.appId,
+      method: 'host.handshake', params: {}
+    });
+    await flush();
+    sourcePort.receive({
+      jsonrpc: '2.0', id: 'send', apiVersion: '2.0', appId: video.appId,
+      method: 'host.app.activate', params: { appId: aria2.appId, payload }
+    });
+    await flush();
+    expect(sourcePort.sent.at(-1)).toMatchObject({
+      id: 'send', result: { accepted: true, activationId: 'video-download-1' }
+    });
+    expect(sourcePort.onmessage).toBeNull();
+    expect(navigate).toHaveBeenCalledWith('plugin:com.attson.aria2');
+    expect(coordinator.pendingCount(aria2.appId)).toBe(1);
+
+    const target = createPluginHostSession({
+      app: aria2,
+      port: targetPort,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      onHandshake: () => coordinator.registerTarget(aria2.appId, target.notifyAppActivated)
+    });
+    targetPort.receive({
+      jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: aria2.appId,
+      method: 'host.handshake', params: {}
+    });
+    await flush();
+    expect(targetPort.sent.at(-1)).toMatchObject({
+      method: 'host.app.activated',
+      params: { activationId: 'video-download-1', sourceAppId: video.appId, payload }
+    });
+    expect(coordinator.pendingCount(aria2.appId)).toBe(0);
+    coordinator.registerTarget(aria2.appId, target.notifyAppActivated);
+    expect(targetPort.sent.filter((message) => 'method' in message && message.method === 'host.app.activated'))
+      .toHaveLength(1);
+    target.terminate();
+  });
+
   it('posts app activation acceptance before navigation and notifies a main target session', async () => {
     const port = new FakePort();
     const sequence: string[] = [];
