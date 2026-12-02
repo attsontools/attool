@@ -24,6 +24,12 @@ describe('useLastTool', () => {
     expect(lastToolId.value).toBe('plugin:com.attson.aria2');
   });
 
+  it.each(['douyin', 'video-link'])('maps the removed %s tool to the external video application', (id) => {
+    const { storage } = fakeStorage({ 'attool.lastTool': id });
+    const { lastToolId } = useLastTool(storage);
+    expect(lastToolId.value).toBe('plugin:com.attson.video');
+  });
+
   it.each(['image', 'recording'])('maps the retired %s tool to the external Image application', (id) => {
     const { storage } = fakeStorage({ 'attool.lastTool': id });
     const { lastToolId } = useLastTool(storage);

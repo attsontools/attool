@@ -22,9 +22,6 @@ import { useUpdater } from './composables/useUpdater';
 import { useUpdaterPrefs } from './composables/useUpdaterPrefs';
 import type { Tool } from './types/tool';
 import { createAppActivationCoordinator } from './components/plugins/appActivation';
-import { createBuiltinDownloadActivator } from './components/plugins/builtinDownloadActivation';
-
-const DouyinTool = defineAsyncComponent(() => import('./components/douyin/DouyinTool.vue'));
 const NetworkTool = defineAsyncComponent(() => import('./components/network/NetworkTool.vue'));
 const AiChatTool = defineAsyncComponent(() => import('./components/ai/AiChatTool.vue'));
 const ApplicationManager = defineAsyncComponent(
@@ -60,7 +57,6 @@ const appActivation = createAppActivationCoordinator({
   },
   navigate: (toolId) => selectTool(toolId)
 });
-const activateVideoDownload = createBuiltinDownloadActivator(appActivation.accept);
 const tools = computed<Tool[]>(() =>
   [...builtinTools, ...pluginStore.navigationTools.value]
 );
@@ -210,10 +206,6 @@ function handleSettingsCheck() {
 
         <template v-else-if="selectedTool.id === 'template'">
           <TemplateTool />
-        </template>
-
-        <template v-else-if="selectedTool.id === 'video-link'">
-          <DouyinTool :activate-download="activateVideoDownload" />
         </template>
 
         <template v-else-if="selectedTool.id === 'network'">
