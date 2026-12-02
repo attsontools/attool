@@ -93,7 +93,7 @@ describe('final platform-only shell', () => {
     const bundle = process.env.ATTOOL_SHELL_BUNDLE_ROOT;
     expect(existsSync(path.join(dist, 'index.html'))).toBe(true);
     const bundleFiles = readdirSync(bundle, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => path.relative(bundle, path.join(entry.parentPath, entry.name)));
-    expect(bundleFiles.sort()).toEqual(['Contents/Info.plist', 'Contents/MacOS/attool', 'Contents/Resources/icon.icns']);
+    expect(bundleFiles.sort()).toEqual(['Contents/Info.plist', 'Contents/MacOS/attool', 'Contents/Resources/icon.icns', 'Contents/_CodeSignature/CodeResources']);
     const signatures = [...retiredCommands, 'capture-config.json', 'recording-config.json', 'attool-capture-', 'attool-recording-', 'TESSDATA_PREFIX', 'GST_PLUGIN_SYSTEM_PATH_1_0', 'getDisplayMedia', 'MediaRecorder'];
     for (const root of [dist, bundle]) {
       for (const entry of readdirSync(root, { recursive: true, withFileTypes: true }).filter((item) => item.isFile())) {
