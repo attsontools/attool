@@ -2024,7 +2024,6 @@ fn data_directory_for(app_data_root: &Path, app_id: &str) -> Result<PathBuf, Nat
     Ok(match app_id {
         "com.attson.http" => app_data_root.join("http"),
         "com.attson.aria2" => app_data_root.join("aria2"),
-        "com.attson.template" => app_data_root.join("ecommerce"),
         "com.attson.clipboard" => app_data_root.join("clipboard"),
         _ => app_data_root.join("native-services").join(app_id),
     })
@@ -3359,7 +3358,7 @@ mod tests {
         );
         assert_eq!(
             data_directory_for(root, "com.attson.template").unwrap(),
-            root.join("ecommerce")
+            root.join("native-services/com.attson.template")
         );
         assert_eq!(
             data_directory_for(root, "com.attson.clipboard").unwrap(),
@@ -4870,13 +4869,7 @@ mod tests {
             std::env::var("ATTEMPLATE_TEST_PACKAGE").expect("ATTEMPLATE_TEST_PACKAGE is required");
         let psd = std::env::var("ATTEMPLATE_TEST_PSD").expect("ATTEMPLATE_TEST_PSD is required");
         let directory = tempdir().unwrap();
-        let data_directory = directory.path().join("ecommerce");
-        std::fs::create_dir_all(&data_directory).unwrap();
-        std::fs::write(
-            data_directory.join("template-takeover-capability-v1"),
-            b"1\n",
-        )
-        .unwrap();
+        let data_directory = directory.path().join("native-services/com.attson.template");
         let store = PluginStore::open(directory.path().join("plugins")).unwrap();
         let public_key = VerifyingKey::from_bytes(&[
             0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
@@ -5015,11 +5008,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed["templates"][0]["name"], "已编辑 PSD 模板");
-        let marker: Value = serde_json::from_slice(
-            &std::fs::read(data_directory.join("template-takeover.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(marker["state"], "owned");
+        assert!(!directory.path().join("ecommerce").exists());
+        assert!(!data_directory.join("template-takeover.json").exists());
 
         runtime.disconnect("com.attson.template").await.unwrap();
         service_cleanup.stop();
