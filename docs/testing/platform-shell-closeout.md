@@ -1,6 +1,6 @@
 # Platform shell production verification
 
-Scope: retire Video, Network, AI and Template from AT Tool after independent replacements are published and verified. This report describes evidence and its limits; unfinished release gates remain unfinished.
+Scope: retire Video, Network, AI and Template from AT Tool after independent replacements are published and verified. This report describes the completed production verification and its limits.
 
 ## Current production evidence
 
@@ -27,13 +27,13 @@ The official baseline passed real generated PSD import, project edit/save/load/r
 
 Every native Template build imports a generated RGB/8 PSD with the actual packaged bridge. Regressions cover Python enum comparison, the precise SciPy dynamic module namespace, and frontend `sourceId` image-variant mapping with output pixel checks. Packaged PSD startup measured 33.56 seconds cold; Host and standalone therefore use a bounded 110-second PSD budget within the SDK's 120-second deadline. Other Template methods retain their normal request budget. Earlier rejected tags remain preserved and never entered Catalog.
 
-Template's independent production replacement is accepted. Final pure-shell Host integration and release remain pending below.
+Template's independent production replacement is accepted and integrated into the released pure-shell Host.
 
 ## Pure Host shell checks
 
-The retirement branch contains only `app-management` in `builtinTools`. Business Vue components, domain commands, parsers/providers/renderers, business SQLite owners and PSD/Video/Image/Aria2 runtimes are absent. Generic Host API contracts, signed package/target/hash validation, activation, background service recovery, resource tokens, shortcuts, auxiliary windows and Linux layer-shell remain.
+The released Host contains only `app-management` in `builtinTools`. Business Vue components, domain commands, parsers/providers/renderers, business SQLite owners and PSD/Video/Image/Aria2 runtimes are absent. Generic Host API contracts, signed package/target/hash validation, activation, background service recovery, resource tokens, shortcuts, auxiliary windows and Linux layer-shell remain.
 
-After the AI transport fix and current Catalog integration (the local macOS artifact was also rebuilt after the PSD timeout fix):
+After final Catalog sequence 40 integration and the PSD timeout fix:
 
 - Frontend: 328 passed, 3 skipped.
 - Rust: 244 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
@@ -48,18 +48,20 @@ The Windows updater archive retains an empty `sidecar/psd-bridge.exe` solely bec
 
 The browser requires pairing, so this session has no interactive browser acceptance result. Linux packaged protocol tests and macOS packaged service tests do not establish Windows/macOS live provider UI behavior, real provider account behavior or Image capture/audio/device permissions. Existing Image-specific outstanding acceptance remains tracked separately. No assertion here treats those unavailable environments as tested.
 
-Final completion requires final integration and a signed five-platform Host release with all twelve expected assets. The latest Host release at the time of this evidence is still `v0.8.63`.
+Host `v0.8.64` is a public stable release from commit `ff9687a83eef262d817e290015121bbe0e10a56c`. All five build jobs and the publish job passed in [run 46926570510](https://github.com/attsontools/attool/actions/runs/46926570510). The [release](https://github.com/attsontools/attool/releases/tag/v0.8.64) has exactly twelve assets and published release notes.
+
+The installed updater public key verified the Ed25519 signature over SHA256SUMS. All ten downloaded installers/update archives match the signed checksums and GitHub uploaded-asset digests. All five actual updater archive inventories passed: each Host binary embeds the production Catalog root and trusted updater key, preserves generic plugin gateways, and contains no retired command or embedded parser signatures. macOS bundle versions are 0.8.64; Linux retains only the generic layer-shell library; Windows retains only the empty old-updater compatibility entry. Machine-readable evidence is in [releases/v0.8.64.json](releases/v0.8.64.json).
 
 ## Completion audit
 
 | Requirement | Acceptance evidence | Current gate |
 | --- | --- | --- |
-| Video extraction and source-close handoff | Production Catalog alpha.2, signed runtime package, Host RPC through the activation coordinator to the Aria2 handshake with exactly-once delivery | Verified; Host retirement is on main |
-| Network replacement | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged localhost DNS/TCP/Ping and lifecycle tests | Verified; Host retirement awaits final integration |
-| AI replacement and background processing | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged provider protocol matrix, disconnected-client completion and persisted reopening, cancel/error/retry and lifecycle tests | Verified; Host retirement awaits final integration |
+| Video extraction and source-close handoff | Production Catalog alpha.2, signed runtime package, Host RPC through the activation coordinator to the Aria2 handshake with exactly-once delivery | Verified; Host retirement is included in released v0.8.64 |
+| Network replacement | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged localhost DNS/TCP/Ping and lifecycle tests | Verified; Host retirement is released in v0.8.64 |
+| AI replacement and background processing | Five-target baseline/candidate releases, signed Catalog alpha.2, packaged provider protocol matrix, disconnected-client completion and persisted reopening, cancel/error/retry and lifecycle tests | Verified; Host retirement is released in v0.8.64 |
 | Template replacement | Five-target baseline/candidate releases, signed Catalog candidate, actual packaged PSD/project/assets/batch/export and lifecycle tests | Verified: official alpha.7 functionality and alpha.7 to alpha.8 lifecycle, signed Catalog sequence 40 |
 | No historical data access | Fresh application data directories, production tests using generated temporary fixtures and unchanged controlled legacy sentinels, no legacy owner in Host startup | Verified for all production application tests using controlled temporary data |
-| Pure platform shell | Source retirement checks, frontend/Catalog/Rust suites, built frontend and actual bundle audit, strict macOS signature verification | Verified on the implementation branch against final Catalog sequence 40 |
-| Production delivery | Integrated main commit and public five-target Host release, installed-key verification of signed checksums, exact twelve assets and all five update archive inventories | Pending; latest public Host is v0.8.63 |
+| Pure platform shell | Source retirement checks, frontend/Catalog/Rust suites, built frontend and actual bundle audit, strict macOS signature verification | Verified on integrated main and released in v0.8.64 with Catalog sequence 40 |
+| Production delivery | Integrated main commit and public five-target Host release, installed-key verification of signed checksums, exact twelve assets and all five update archive inventories | Verified: public stable v0.8.64, all five targets, twelve assets, ten downloaded hashes and five archive audits |
 
-Production delivery remains a separate gate after application acceptance. The release audit must examine downloaded updater archives as well as published asset digests. Interactive and device acceptance limits above remain explicit in the final report.
+Application acceptance, pure-shell integration and production delivery are complete within the verification scope above. Interactive and device acceptance limits remain explicit; none are represented as executed.

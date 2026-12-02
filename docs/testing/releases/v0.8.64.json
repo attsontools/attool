@@ -1,0 +1,274 @@
+{
+  "version": "v0.8.64",
+  "releaseUrl": "https://github.com/attsontools/attool/releases/tag/v0.8.64",
+  "releaseCommit": "ff9687a83eef262d817e290015121bbe0e10a56c",
+  "workflow": {
+    "id": 46926570510,
+    "url": "https://github.com/attsontools/attool/actions/runs/46926570510",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "name": "macos-arm64",
+        "conclusion": "success"
+      },
+      {
+        "name": "windows-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "linux-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "linux-arm64",
+        "conclusion": "success"
+      },
+      {
+        "name": "Publish release",
+        "conclusion": "success"
+      }
+    ]
+  },
+  "checks": {
+    "frontendPassed": 328,
+    "frontendSkipped": 3,
+    "catalogPassed": 71,
+    "rustPassed": 244,
+    "rustEnvironmentGatedIgnored": 12,
+    "builtArtifactAuditPassed": 42,
+    "macosLocalBundleBytes": 26451598,
+    "macosStrictDeepSignatureVerified": true
+  },
+  "productionApplicationTests": [
+    {
+      "log": "production-network-diagnostics.log",
+      "passed": true,
+      "logSha256": "9165e47078b053dd8c6aababba03d925d93e5f70e5530b7dfb134ecd715541c2"
+    },
+    {
+      "log": "production-network-lifecycle.log",
+      "passed": true,
+      "logSha256": "d7aa8e7836cbe7073bfa05f4dfd8085b233beff39062d1098b47e4bce892f0b6"
+    },
+    {
+      "log": "production-ai-lifecycle.log",
+      "passed": true,
+      "logSha256": "84bceb9333f831f8cd81971decf47136c4ea05f19ad3f0e74bf7b9469e301379"
+    },
+    {
+      "log": "production-ai-ollama.log",
+      "passed": true,
+      "logSha256": "e062aa25bbeae1a84b4a1bcc0da081ade90d9560d495851d4f88778030480841"
+    },
+    {
+      "log": "production-template-functional.log",
+      "passed": true,
+      "logSha256": "fa5907b1b63eb23f4b18b78bf027ed0835217681a66d918bfa7fcacf0b29b042"
+    },
+    {
+      "log": "production-template-lifecycle.log",
+      "passed": true,
+      "logSha256": "04fb869d10eb96b390fd4b0528c308c2737d058ea147b3ff5aeeb0f1f38131e5"
+    }
+  ],
+  "aiLinuxArm64ControlledProviderMatrix": {
+    "baseline": "0.1.0-alpha.1",
+    "candidate": "0.1.0-alpha.2",
+    "providers": [
+      "openai",
+      "anthropic",
+      "ollama"
+    ],
+    "backgroundCompletionAfterSocketClosureVerified": true
+  },
+  "catalog": {
+    "hostTag": "v0.8.64",
+    "hostCommit": "ff9687a83eef262d817e290015121bbe0e10a56c",
+    "rootSequence": 15,
+    "catalogSequence": 40,
+    "applicationCount": 13,
+    "rootAndCatalogSignaturesVerified": true,
+    "existingTwelveApplicationsUnchangedByTemplatePublication": true,
+    "applications": [
+      {
+        "appId": "com.attson.video",
+        "version": "0.1.0-alpha.2",
+        "url": "https://github.com/attsontools/atvideo/releases/tag/v0.1.0-alpha.2",
+        "publicReleaseAssets": 10,
+        "allFiveCatalogArtifactsMatchRelease": true
+      },
+      {
+        "appId": "com.attson.network",
+        "version": "0.1.0-alpha.2",
+        "url": "https://github.com/attsontools/atnetwork/releases/tag/v0.1.0-alpha.2",
+        "publicReleaseAssets": 10,
+        "allFiveCatalogArtifactsMatchRelease": true
+      },
+      {
+        "appId": "com.attson.ai",
+        "version": "0.1.0-alpha.2",
+        "url": "https://github.com/attsontools/atai/releases/tag/v0.1.0-alpha.2",
+        "publicReleaseAssets": 10,
+        "allFiveCatalogArtifactsMatchRelease": true
+      },
+      {
+        "appId": "com.attson.template",
+        "version": "0.1.0-alpha.8",
+        "url": "https://github.com/attsontools/attemplate/releases/tag/v0.1.0-alpha.8",
+        "publicReleaseAssets": 10,
+        "allFiveCatalogArtifactsMatchRelease": true
+      }
+    ]
+  },
+  "releaseIntegrity": {
+    "version": "v0.8.64",
+    "url": "https://github.com/attsontools/attool/releases/tag/v0.8.64",
+    "verifiedAt": "2026-12-02T16:56:45.751Z",
+    "publicRelease": true,
+    "updaterSignatureVerifiedWithInstalledHostKey": true,
+    "downloadedFileAudit": true,
+    "assets": [
+      {
+        "name": "AT.Tool_0.8.64_arm64.dmg",
+        "bytes": 9207027,
+        "sha256": "8013b744c7d15ebe01f2eeeb06ebfbe56582e7ca67ab26f5464bd5495a8dc4cc",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.dmg",
+        "bytes": 9841374,
+        "sha256": "a985de5218dbdcfcef1feff001e9b564299dc63b1584d09da050c8cee005e425",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.exe",
+        "bytes": 5843086,
+        "sha256": "d12c58f256440839ef597077bcc69a75c5a915244b338c01632b7a0e41309e60",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.deb",
+        "bytes": 10610778,
+        "sha256": "869856b50a987d48fe9dc9f1aedeffcd900fb47c0417b0b12e39349d42ccb1a7",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_arm64.deb",
+        "bytes": 10736266,
+        "sha256": "ffaf7457f4cf5ff0027bd933b091fb7e9fa577bb536683f3cb1e12be01e7292d",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_arm64.app.tar.gz",
+        "bytes": 9021540,
+        "sha256": "113f2993a333f0b01d241de9ebd32008f0701c754c53010ba4003c6c038ef67e",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.app.tar.gz",
+        "bytes": 9670207,
+        "sha256": "681868c519a556430ea1a21cf1db9364ec071a0454094028704b6f903412990d",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.exe.zip",
+        "bytes": 7673824,
+        "sha256": "91a60347fb9b7fcd471479e0db675bf1c06b4d5fb9988b5c153e4eb9d165be17",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_amd64.tar.gz",
+        "bytes": 10395702,
+        "sha256": "2962535aaa99a0f4c744808b9cbd2a8273cc2ce0c65d596cde4889eb0ec6228d",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.64_arm64.tar.gz",
+        "bytes": 10463557,
+        "sha256": "ffa7c11be94a6f7b1dedaf964e218d52d7b263d85a178429d3f76e6bc944df94",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      }
+    ]
+  },
+  "updaterArchiveAudit": {
+    "version": "v0.8.64",
+    "allFiveArchivesAudited": true,
+    "archives": [
+      {
+        "archive": "AT.Tool_0.8.64_amd64.app.tar.gz",
+        "archiveSha256": "681868c519a556430ea1a21cf1db9364ec071a0454094028704b6f903412990d",
+        "files": 9,
+        "hostBinary": "AT Tool.app/Contents/MacOS/attool",
+        "hostBinarySha256": "73b167bb16e5c4a7dee5440d184552040bdf98325faca03f1eb39798a4bba42c",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.64_amd64.exe.zip",
+        "archiveSha256": "91a60347fb9b7fcd471479e0db675bf1c06b4d5fb9988b5c153e4eb9d165be17",
+        "files": 2,
+        "hostBinary": "AT Tool.exe",
+        "hostBinarySha256": "a513110c64786aada87e93a43aa703aa157c1548dc0c973af866cd52b3ea5b18",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.64_amd64.tar.gz",
+        "archiveSha256": "2962535aaa99a0f4c744808b9cbd2a8273cc2ce0c65d596cde4889eb0ec6228d",
+        "files": 2,
+        "hostBinary": "attool",
+        "hostBinarySha256": "4c6fe21e4acbccdb31b267f0f810728eb8a29232a496ae565db45ddffd89b354",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.64_arm64.app.tar.gz",
+        "archiveSha256": "113f2993a333f0b01d241de9ebd32008f0701c754c53010ba4003c6c038ef67e",
+        "files": 9,
+        "hostBinary": "AT Tool.app/Contents/MacOS/attool",
+        "hostBinarySha256": "cdbdf22fc6c41f53abe8d4f8e594f242b02c3db77eeb77502838f2764876aa01",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.64_arm64.tar.gz",
+        "archiveSha256": "ffa7c11be94a6f7b1dedaf964e218d52d7b263d85a178429d3f76e6bc944df94",
+        "files": 2,
+        "hostBinary": "attool",
+        "hostBinarySha256": "670a163146aed1228b28ecc9f19c7274e9069def65057c7514aeec448afd36ac",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      }
+    ],
+    "scope": "Downloaded release updater archive inventories and executable signatures; macOS bundle versions. Does not replace interactive capture/recording or installer acceptance."
+  },
+  "limits": [
+    "Interactive GUI acceptance was unavailable because the browser was not paired.",
+    "Controlled protocol tests do not establish real provider account acceptance or Image capture/audio/device permission behavior.",
+    "Real historical user data was not inspected, migrated, modified or deleted."
+  ]
+}
