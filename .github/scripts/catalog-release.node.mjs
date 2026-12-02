@@ -959,6 +959,10 @@ describe('Catalog release generation', () => {
       assert.equal(inspected.manifest.nativeService.entry, 'native/attemplate-service');
       assert.deepEqual(Object.keys(inspected.manifest.files).sort(), [
         'LICENSE',
+        'THIRD_PARTY_NOTICES.md',
+        'licenses/Pillow-HPND.txt',
+        'licenses/PyInstaller-GPL-2.0-or-later-with-bootloader-exception.txt',
+        'licenses/psd-tools-MIT.txt',
         'native/attemplate-service',
         'native/psd-bridge',
         'ui/assets/app.js',
@@ -1126,6 +1130,7 @@ describe('Catalog release generation', () => {
       assert.equal(inspected.manifest.nativeService.entry, 'native/atnetwork-service');
       assert.deepEqual(Object.keys(inspected.manifest.files).sort(), [
         'LICENSE',
+        'THIRD_PARTY_NOTICES.md',
         'native/atnetwork-service',
         'ui/assets/app.js',
         'ui/index.html'
@@ -1804,6 +1809,10 @@ async function createPluginPackage(
   if (application.appId === 'com.attson.template') {
     const payloads = {
       LICENSE: Buffer.from('AT Template license fixture'),
+      'THIRD_PARTY_NOTICES.md': Buffer.from('Template third-party notices fixture'),
+      'licenses/Pillow-HPND.txt': Buffer.from('Pillow license fixture'),
+      'licenses/PyInstaller-GPL-2.0-or-later-with-bootloader-exception.txt': Buffer.from('PyInstaller license fixture'),
+      'licenses/psd-tools-MIT.txt': Buffer.from('psd-tools license fixture'),
       [`native/psd-bridge${os === 'windows' ? '.exe' : ''}`]: Buffer.from(`psd-${os}-${arch}`),
       'ui/assets/app.js': Buffer.from('console.log("template fixture")')
     };
@@ -1837,6 +1846,7 @@ async function createPluginPackage(
   if (application.appId === 'com.attson.network') {
     const payloads = {
       LICENSE: Buffer.from('AT Network license fixture'),
+      'THIRD_PARTY_NOTICES.md': Buffer.from('Network third-party notices fixture'),
       'ui/assets/app.js': Buffer.from('console.log("network fixture")')
     };
     for (const [relative, bytes] of Object.entries(payloads)) {
