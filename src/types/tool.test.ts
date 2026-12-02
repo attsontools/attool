@@ -12,8 +12,8 @@ describe('Tool.group', () => {
     }
   });
 
-  it('4 个内置 tool 全数', () => {
-    expect(tools).toHaveLength(4);
+  it('只保留尚未退场的业务工具', () => {
+    expect(tools.map((tool) => tool.id)).toEqual(['template', 'network', 'ai-chat']);
     expect(tools.some((tool) => tool.id === 'image')).toBe(false);
     expect(tools.some((tool) => tool.id === 'clipboard')).toBe(false);
     expect(tools.some((tool) => tool.id === 'codec')).toBe(false);
