@@ -4,7 +4,6 @@ mod capture_command;
 pub mod ecommerce;
 #[cfg(target_os = "linux")]
 mod gpu_linux;
-pub mod network;
 mod plugin;
 mod updater;
 
@@ -398,9 +397,6 @@ pub fn run() {
             ecommerce::commands::import_template_asset_from_path,
             ecommerce::commands::run_batch_replace_tasks,
             ecommerce::commands::save_batch_replace_outputs,
-            network::commands::ping_host,
-            network::commands::check_ports,
-            network::commands::resolve_dns
         ])
         .build(tauri::generate_context!())
         .expect("error while building AT Tool")

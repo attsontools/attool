@@ -58,6 +58,9 @@ const catalog: CatalogSnapshot = {
 };
 
 describe('catalogToolGroup', () => {
+  it('places Network in network navigation', () => {
+    expect(catalogToolGroup('com.attson.network')).toBe('network');
+  });
   it.each([
     'com.attson.codec',
     'com.attson.generator',
@@ -341,6 +344,7 @@ describe('usePluginStore', () => {
       ['code', 'code'],
       ['http', 'send'],
       ['clipboard', 'clipboard'],
+      ['wifi', 'wifi'],
       ['video', 'video']
     ] as const;
     vi.mocked(api.listInstalled).mockResolvedValue([
