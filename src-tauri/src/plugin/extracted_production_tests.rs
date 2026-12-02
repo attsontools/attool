@@ -39,7 +39,7 @@ impl Application {
             _ => panic!("unknown app"),
         };
         let (base_version, next_version) = if slug == "template" {
-            ("0.1.0-alpha.3", "0.1.0-alpha.4")
+            ("0.1.0-alpha.7", "0.1.0-alpha.8")
         } else {
             (BASE, NEXT)
         };
@@ -161,6 +161,15 @@ impl Application {
                     "layers":[], "assets":[], "sourcePsdPath":null, "previewPath":null,
                     "createdAt":"2026-12-02T00:00:00Z", "updatedAt":"2026-12-02T00:00:00Z"
                 }})).await;
+                let image = self.directory.path().join("lifecycle-asset.png");
+                image::RgbaImage::from_pixel(2, 3, image::Rgba([4, 5, 6, 255]))
+                    .save(&image)
+                    .unwrap();
+                self.call(
+                    "template.assets.save",
+                    json!({"name":"Lifecycle asset","mimeType":"image/png","bytes":std::fs::read(image).unwrap()}),
+                )
+                .await;
             }
             "com.attson.ai" => {
                 self.call(
@@ -208,6 +217,26 @@ impl Application {
                     )
                     .await;
                 assert_eq!(project["name"], "Production lifecycle");
+                let assets = self.call("template.assets.list", json!({})).await;
+                let asset = assets
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|asset| asset["name"] == "Lifecycle asset")
+                    .unwrap();
+                assert_eq!(asset["width"], 2);
+                assert_eq!(asset["height"], 3);
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(
+                        asset["dataUrl"]
+                            .as_str()
+                            .unwrap()
+                            .strip_prefix("data:image/png;base64,")
+                            .unwrap(),
+                    )
+                    .unwrap();
+                let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                assert_eq!(image.get_pixel(1, 2).0, [4, 5, 6, 255]);
             }
             "com.attson.ai" => {
                 let sessions = self
@@ -644,8 +673,8 @@ async fn production_extracted_template_psd_batch_and_export() {
         .await;
     assert_eq!(project["canvasWidth"], 101);
     assert_eq!(project["canvasHeight"], 55);
-    assert!(project.get("sourcePsdPath").is_none());
-    assert!(project.get("previewPath").is_none());
+    assert!(project["sourcePsdPath"].is_null());
+    assert!(project["previewPath"].is_null());
     assert!(!project.to_string().contains(&psd));
     let image_layer = project["layers"]
         .as_array()
@@ -667,6 +696,36 @@ async fn production_extracted_template_psd_batch_and_export() {
     image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 255, 255]))
         .save(&blue)
         .unwrap();
+    let imported_asset = app
+        .call("template.assets.import", json!({"sourcePath":green}))
+        .await;
+    assert_eq!(imported_asset["name"], "green.png");
+    assert_eq!(imported_asset["width"], 1);
+    assert_eq!(imported_asset["height"], 1);
+    let saved_asset = app
+        .call(
+            "template.assets.save",
+            json!({"name":"saved-blue.png","mimeType":"image/png","bytes":std::fs::read(&blue).unwrap()}),
+        )
+        .await;
+    let encoded = saved_asset["dataUrl"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let asset_image = image::load_from_memory(&decoded).unwrap().to_rgba8();
+    assert_eq!(asset_image.get_pixel(0, 0).0, [0, 0, 255, 255]);
+    let assets = app.call("template.assets.list", json!({})).await;
+    for asset in [&imported_asset, &saved_asset] {
+        assert!(assets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == asset["id"]));
+    }
     let registered = app
         .call(
             "template.batch.sources.register",
@@ -717,12 +776,49 @@ async fn production_extracted_template_psd_batch_and_export() {
         .unwrap();
     assert_eq!(listed[0]["name"], "Controlled PSD fixture");
     drop(other_client);
+    let renamed = app
+        .call(
+            "template.templates.rename",
+            json!({"id":project["id"],"name":"Renamed PSD fixture"}),
+        )
+        .await;
+    assert_eq!(renamed["name"], "Renamed PSD fixture");
     app.runtime.disconnect(&app.app_id).await.unwrap();
     app.start(app.base_version).await;
     let reopened = app
         .call("template.templates.load", json!({"id":project["id"]}))
         .await;
-    assert_eq!(reopened["name"], "Controlled PSD fixture");
+    assert_eq!(reopened["name"], "Renamed PSD fixture");
+    let assets = app.call("template.assets.list", json!({})).await;
+    for asset in [&imported_asset, &saved_asset] {
+        assert!(assets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == asset["id"]));
+        assert_eq!(
+            app.call("template.assets.delete", json!({"assetId":asset["id"]}))
+                .await,
+            Value::Null
+        );
+    }
+    let remaining = app.call("template.assets.list", json!({})).await;
+    assert!(remaining
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|asset| { asset["id"] != imported_asset["id"] && asset["id"] != saved_asset["id"] }));
+    assert_eq!(
+        app.call("template.templates.delete", json!({"id":project["id"]}))
+            .await,
+        Value::Null
+    );
+    assert!(app
+        .call("template.templates.list", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(!app.data().join("template-takeover.json").exists());
     app.runtime.disconnect(&app.app_id).await.unwrap();
 }

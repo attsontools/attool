@@ -36,7 +36,7 @@ The retirement branch contains only `app-management` in `builtinTools`. Business
 After the AI transport fix and current Catalog integration (the local macOS artifact was also rebuilt after the PSD timeout fix):
 
 - Frontend: 328 passed, 3 skipped.
-- Rust: 243 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
+- Rust: 244 passed, 12 environment-dependent tests ignored; production package tests run explicitly and separately.
 - Catalog publisher: 71 passed.
 - TypeScript/Vite build: passed; no business chunks.
 - Actual macOS `.app` build: passed, 25.23 MiB; strict/deep codesign verification passed.
