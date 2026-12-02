@@ -29,6 +29,7 @@ import {
   type PluginFrameSession
 } from './pluginFrameSession';
 import type { InstalledPlugin } from './types';
+import { applicationDisplayName } from './applicationDisplayName';
 
 const props = defineProps<{
   app: InstalledPlugin;
@@ -438,7 +439,7 @@ onBeforeUnmount(() => {
       v-if="serviceReady && frameUrl"
       ref="frame"
       :src="frameUrl"
-      :title="windowId ? `${app.name} ${windowId}` : app.name"
+      :title="windowId ? `${applicationDisplayName(app)} ${windowId}` : applicationDisplayName(app)"
       sandbox="allow-scripts allow-same-origin"
       referrerpolicy="no-referrer"
       @load="handleLoad"

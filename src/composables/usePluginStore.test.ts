@@ -97,6 +97,19 @@ function fakeApi(): PluginApi {
 }
 
 describe('usePluginStore', () => {
+  it('uses the localized Image name in navigation without an available Catalog', async () => {
+    const image = { ...codec, appId: 'com.attson.image', name: 'AT.Image' };
+    const api = fakeApi();
+    vi.mocked(api.listInstalled).mockResolvedValue([image]);
+    vi.mocked(api.listCatalog).mockRejectedValue(new Error('offline'));
+    const store = usePluginStore(api);
+
+    await store.load();
+
+    expect(store.navigationTools.value[0].name).toBe('图片工具');
+    expect(store.apps.value[0].name).toBe('AT.Image');
+  });
+
   it('keeps the newest native service status from snapshots and events', async () => {
     const api = fakeApi();
     let statusListener: (status: {

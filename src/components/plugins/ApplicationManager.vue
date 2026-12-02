@@ -5,7 +5,6 @@ import {
   NAlert,
   NButton,
   NCheckbox,
-  NCheckboxGroup,
   NEmpty,
   NInput,
   NModal,
@@ -20,12 +19,13 @@ import type { PluginStoreController } from '../../composables/usePluginStore';
 import type { ManagedCatalogApp, NativeServiceStatus, PluginHistoryRecord } from './types';
 import type { Tool } from '../../types/tool';
 import PluginInstallProbe from './PluginInstallProbe.vue';
+import PluginPermissionConsent from './PluginPermissionConsent.vue';
 import {
   catalogRowStatus,
   catalogRowVersion,
   permissionConfirmationComplete
 } from './catalogMerge';
-import { permissionDescription } from './permissionDescription';
+import { applicationDisplayName } from './applicationDisplayName';
 
 type View = 'catalog' | 'installed' | 'history';
 type ManagedApp = {
@@ -59,7 +59,7 @@ const selectedCatalogId = ref('');
 const selectedInstalledKey = ref('');
 const installPath = ref('');
 const previewOpen = ref(false);
-const permissionsAccepted = ref(false);
+const acceptedLocalPermissions = ref<string[]>([]);
 const installing = ref(false);
 const catalogInstallOpen = ref(false);
 const catalogOperationMode = ref<'install' | 'update'>('install');
@@ -87,7 +87,7 @@ const installedApps = computed<ManagedApp[]>(() => [
   ...props.store.apps.value.map((app) => ({
     key: `plugin:${app.appId}`,
     id: app.appId,
-    name: app.name,
+    name: applicationDisplayName(app),
     description: `${app.publisherName} 提供的独立应用`,
     source: 'plugin' as const,
     version: app.version,
@@ -120,6 +120,9 @@ const selectedInstalled = computed(() =>
   installedApps.value.find((app) => app.key === selectedInstalledKey.value) ?? null
 );
 const preview = computed(() => props.store.preview.value);
+const localPermissionsConfirmed = computed(() =>
+  preview.value !== null && permissionConfirmationComplete(preview.value.permissions, acceptedLocalPermissions.value)
+);
 const storeError = computed(() => props.store.error.value);
 const catalogError = computed(() => props.store.catalogError.value);
 const catalog = computed(() => props.store.catalog.value);
@@ -195,7 +198,7 @@ async function choosePackage() {
   });
   if (typeof path !== 'string') return;
   installPath.value = path;
-  permissionsAccepted.value = false;
+  acceptedLocalPermissions.value = [];
   try {
     await props.store.inspect(path);
     previewOpen.value = true;
@@ -205,14 +208,14 @@ async function choosePackage() {
 }
 
 async function confirmInstall() {
-  if (!permissionsAccepted.value || !installPath.value) return;
+  if (!localPermissionsConfirmed.value || !installPath.value) return;
   installing.value = true;
   try {
     const installed = await props.store.install(installPath.value);
     previewOpen.value = false;
     selectedInstalledKey.value = `plugin:${installed.appId}`;
     view.value = 'installed';
-    message.success(`${installed.name} 已安装`);
+    message.success(`${applicationDisplayName(installed)} 已安装`);
   } catch {
     // The stable command error is rendered in-page.
   } finally {
@@ -277,7 +280,7 @@ async function completeCatalogInstall() {
     catalogInstallOpen.value = false;
     selectedInstalledKey.value = `plugin:${installed.appId}`;
     view.value = 'installed';
-    message.success(`${installed.name} 已${catalogOperationMode.value === 'update' ? '升级' : '安装'}`);
+    message.success(`${applicationDisplayName(installed)} 已${catalogOperationMode.value === 'update' ? '升级' : '安装'}`);
   } catch {
     // The stable command error is rendered in-page.
   }
@@ -753,24 +756,12 @@ function formatBytes(bytes: number) {
         </dl>
         <section class="permission-confirm">
           <h4>{{ catalogOperationMode === 'update' ? '新增权限' : '请求权限' }}</h4>
-          <n-checkbox-group
+          <PluginPermissionConsent
             v-if="requiredCatalogPermissions.length"
-            v-model:value="acceptedCatalogPermissions"
-            class="permission-checks"
+            v-model="acceptedCatalogPermissions"
+            :permissions="requiredCatalogPermissions"
             :disabled="selectedRemoteBusy"
-          >
-            <n-checkbox
-              v-for="permission in requiredCatalogPermissions"
-              :key="permission"
-              :value="permission"
-              class="permission-check"
-            >
-              <span class="permission-disclosure">
-                <span class="mono">{{ permission }}</span>
-                <span>{{ permissionDescription(permission) }}</span>
-              </span>
-            </n-checkbox>
-          </n-checkbox-group>
+          />
           <n-alert v-else-if="catalogOperationMode === 'update'" type="info" :bordered="false">
             权限未增加，无需重复授权；当前启停状态和用户数据保持不变。
           </n-alert>
@@ -817,7 +808,7 @@ function formatBytes(bytes: number) {
 
     <n-modal v-model:show="previewOpen" preset="card" title="确认安装应用" class="install-modal" :mask-closable="!installing">
       <template v-if="preview">
-        <div class="package-heading"><strong>{{ preview.name }}</strong><span class="mono">{{ preview.version }}</span></div>
+        <div class="package-heading"><strong>{{ applicationDisplayName(preview) }}</strong><span class="mono">{{ preview.version }}</span></div>
         <dl class="preview-grid">
           <div><dt>应用 ID</dt><dd class="mono">{{ preview.appId }}</dd></div>
           <div><dt>发布者</dt><dd>{{ preview.publisherName }} · <span class="mono">{{ preview.publisherKeyId }}</span></dd></div>
@@ -829,20 +820,19 @@ function formatBytes(bytes: number) {
         </div>
         <section class="permission-confirm">
           <h4>请求权限</h4>
-          <div class="permission-disclosures">
-            <div v-for="permission in preview.permissions" :key="permission" class="permission-disclosure">
-              <span class="mono">{{ permission }}</span>
-              <span>{{ permissionDescription(permission) }}</span>
-            </div>
-          </div>
-          <n-checkbox v-model:checked="permissionsAccepted">我已查看并同意授予以上权限</n-checkbox>
+          <PluginPermissionConsent
+            v-model="acceptedLocalPermissions"
+            :permissions="preview.permissions"
+            :disabled="installing"
+          />
+          <n-alert v-if="!preview.permissions.length" type="info" :bordered="false">此应用不请求宿主权限。</n-alert>
         </section>
         <n-alert v-if="installing" type="info" :bordered="false">正在执行 staging、入口健康检查与原子激活</n-alert>
       </template>
       <template #footer>
         <div class="modal-actions">
           <n-button :disabled="installing" @click="previewOpen = false">取消</n-button>
-          <n-button type="primary" :disabled="!permissionsAccepted" :loading="installing" @click="confirmInstall">安装</n-button>
+          <n-button type="primary" :disabled="!localPermissionsConfirmed" :loading="installing" @click="confirmInstall">安装</n-button>
         </div>
       </template>
     </n-modal>
@@ -937,11 +927,6 @@ function formatBytes(bytes: number) {
 .checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
 .checks span { padding: 4px 7px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-xxs); }
 .permission-confirm { display: grid; gap: 8px; margin-top: 14px; }
-.permission-checks { display: grid; gap: 8px; }
-.permission-check { min-width: 0; }
-.permission-disclosures { display: grid; gap: 8px; }
-.permission-disclosure { display: grid; min-width: 0; gap: 2px; }
-.permission-disclosure > span:last-child { color: var(--text-muted); font-size: var(--fs-xxs); line-height: 1.5; }
 .confirm-modal p { color: var(--text-muted); line-height: 1.65; }
 .mono { font-family: var(--font-mono); font-feature-settings: "tnum"; }
 :global(.install-modal) { width: min(640px, 92vw); }

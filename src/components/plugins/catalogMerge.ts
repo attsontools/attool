@@ -4,6 +4,7 @@ import type {
   ManagedCatalogApp,
   PluginOperationSnapshot
 } from './types';
+import { applicationDisplayName } from './applicationDisplayName';
 
 export interface CatalogRowStatus {
   label: string;
@@ -44,6 +45,7 @@ export function mergeCatalogApps(
     );
     return {
       ...app,
+      name: applicationDisplayName(app),
       installedVersion: local?.version ?? null,
       enabled: local?.enabled ?? null,
       installedAt: local?.installedAt ?? null,

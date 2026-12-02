@@ -78,6 +78,16 @@ const downloadOperation: PluginOperationSnapshot = {
 };
 
 describe('mergeCatalogApps', () => {
+  it('displays the localized Image name while keeping the trusted snapshot intact', () => {
+    const imageSnapshot = {
+      ...snapshot,
+      apps: [{ ...snapshot.apps[0], appId: 'com.attson.image', name: 'AT.Image' }]
+    };
+
+    expect(mergeCatalogApps(imageSnapshot, [])[0].name).toBe('图片工具');
+    expect(imageSnapshot.apps[0].name).toBe('AT.Image');
+  });
+
   it('joins the trusted catalog with the installed version by appId', () => {
     const [codec] = mergeCatalogApps(snapshot, [installedCodec]);
 

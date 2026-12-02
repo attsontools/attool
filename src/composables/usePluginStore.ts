@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 
 import { createPluginApi } from '../components/plugins/pluginApi';
 import { mergeCatalogApps } from '../components/plugins/catalogMerge';
+import { applicationDisplayName } from '../components/plugins/applicationDisplayName';
 import type {
   CatalogSnapshot,
   InstalledPlugin,
@@ -119,7 +120,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
         const catalogIcon = catalog.value?.apps.find((item) => item.appId === app.appId)?.icon;
         return {
           id: `plugin:${app.appId}`,
-          name: app.name,
+          name: applicationDisplayName(app),
           description: serviceStatus?.state === 'unavailable'
             ? `后台服务不可用 · ${serviceStatus.errorCode ?? 'NATIVE_SERVICE_UNAVAILABLE'}`
             : `${app.publisherName} 提供的独立应用`,

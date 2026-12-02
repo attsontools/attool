@@ -8,6 +8,9 @@ describe('plugin permission descriptions', () => {
     ['host.clipboard.write', '写入系统剪贴板'],
     ['host.external.open', '使用系统默认应用打开外部链接'],
     ['host.video.extract', '解析视频链接'],
+    ['host.ui.shortcuts', '注册和管理该应用的全局快捷键。'],
+    ['host.image.process', '处理你选择的图片，包括压缩、格式转换、EXIF 和 OCR。'],
+    ['host.image.capture', '进行屏幕截图和录屏，并管理捕获资源。'],
   ])('describes %s during installation', (permission, description) => {
     expect(permissionDescription(permission)).toBe(description);
   });
