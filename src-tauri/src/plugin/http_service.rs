@@ -27,6 +27,11 @@ use uuid::Uuid;
 use super::install::{InstalledPlugin, PluginStore};
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(all(test, unix))]
+#[path = "image_production_tests.rs"]
+mod image_production_tests;
+
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const REPLACEMENT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const RECOVERY_DELAYS: [Duration; 6] = [
