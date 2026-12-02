@@ -532,7 +532,7 @@ function requireApplicationPackageLayout(application, manifest) {
     requireEqual(manifest.nativeService?.entry, serviceEntry, 'Network native service entry');
     requireEqual(manifest.nativeService?.version, manifest.version, 'Network native service version');
     requireEqual(manifest.nativeService?.protocolVersion, 1, 'Network native service protocol');
-    const expectedFiles = ['LICENSE', serviceEntry, 'ui/index.html'].sort();
+    const expectedFiles = ['LICENSE', 'THIRD_PARTY_NOTICES.md', serviceEntry, 'ui/index.html'].sort();
     const actualFiles = Object.keys(manifest.files).sort();
     const missingFiles = expectedFiles.filter((relative) => !manifest.files[relative]);
     const unexpectedFiles = actualFiles.filter(
@@ -582,6 +582,10 @@ function requireApplicationPackageLayout(application, manifest) {
     requireEqual(manifest.nativeService?.protocolVersion, 1, 'Template native service protocol');
     const expectedFiles = [
       'LICENSE',
+      'THIRD_PARTY_NOTICES.md',
+      'licenses/Pillow-HPND.txt',
+      'licenses/PyInstaller-GPL-2.0-or-later-with-bootloader-exception.txt',
+      'licenses/psd-tools-MIT.txt',
       serviceEntry,
       runtimeEntry,
       'ui/index.html'
