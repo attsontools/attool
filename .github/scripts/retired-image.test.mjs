@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { builtinTools } from '../../src/builtinTools';
 
 const retiredFrontendPaths = [
   'src/components/image/AnnotatePane.vue',
@@ -45,6 +46,64 @@ function productionFrontend() {
     .filter((entry) => /\.(?:vue|ts|css)$/.test(entry) && !entry.endsWith('.test.ts'))
     .map((entry) => [entry, readFileSync(path.join('src', entry), 'utf8')]);
 }
+
+describe('final platform-only shell', () => {
+  it('contains only application management and generic platform routes and commands', () => {
+    expect(builtinTools.map((tool) => tool.id)).toEqual(['app-management']);
+    const app = readFileSync('src/App.vue', 'utf8');
+    for (const match of app.matchAll(/from ['"]\.\/components\/([^'"]+)['"]/g)) {
+      expect(match[1]).toMatch(/^(?:shell|plugins)\//);
+    }
+    expect([...app.matchAll(/import\(['"]\.\/components\/([^'"]+)['"]\)/g)].map((match) => match[1]).sort())
+      .toEqual(['plugins/ApplicationManager.vue', 'plugins/PluginAuxiliaryWindow.vue', 'plugins/PluginFrame.vue']);
+    expect([...app.matchAll(/selectedTool\.id\s*===\s*['"]([^'"]+)['"]/g)].map((match) => match[1]))
+      .toEqual(['app-management']);
+    const lib = readFileSync('src-tauri/src/lib.rs', 'utf8');
+    expect([...lib.matchAll(/^mod (\w+);/gm)].map((match) => match[1]).sort())
+      .toEqual(['capture_command', 'gpu_linux', 'plugin', 'updater']);
+    const commands = lib.match(/tauri::generate_handler!\[([\s\S]*?)\]/)?.[1].split(',').map((value) => value.trim()).filter(Boolean);
+    expect(commands?.length).toBeGreaterThan(0);
+    for (const command of commands ?? []) {
+      expect(command).toMatch(/^(?:open_external_url|plugin::(?:commands|shortcuts|auxiliary_window|http_service)::\w+|updater::commands::\w+)$/);
+    }
+  });
+
+  it('contains no leftover business styles', () => {
+    const tokens = readFileSync('src/styles/tokens.css', 'utf8');
+    expect(tokens).not.toMatch(/--(?:canvas-bg|canvas-checker|shadow-canvas|purple|cyan)(?:-soft)?\s*:/);
+  });
+
+  it('contains no unused frontend shortcut dependency', () => {
+    const packageJson = JSON.parse(readFileSync('package.json', 'utf8'));
+    expect(packageJson.dependencies).not.toHaveProperty('@tauri-apps/plugin-global-shortcut');
+  });
+
+  it('keeps Host source free of every former business component and runtime owner', () => {
+    for (const directory of ['ai', 'aria2', 'clipboard', 'codec', 'douyin', 'ecommerce', 'generator', 'http', 'image', 'json', 'network', 'recording', 'text', 'time']) {
+      const root = `src/components/${directory}`;
+      expect(existsSync(root) ? readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()) : [], directory).toEqual([]);
+    }
+    for (const [file, source] of productionFrontend()) {
+      expect(source, file).not.toMatch(/(?:class|function)\s+(?:ImageTool|RecordingTool|AiChatTool|TemplateTool)|getDisplayMedia|new MediaRecorder/);
+    }
+  });
+
+  it.runIf(process.env.ATTOOL_SHELL_DIST_ROOT && process.env.ATTOOL_SHELL_BUNDLE_ROOT)('audits built frontend and native bundle for business runtime payloads', () => {
+    const dist = process.env.ATTOOL_SHELL_DIST_ROOT;
+    const bundle = process.env.ATTOOL_SHELL_BUNDLE_ROOT;
+    expect(existsSync(path.join(dist, 'index.html'))).toBe(true);
+    const bundleFiles = readdirSync(bundle, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => path.relative(bundle, path.join(entry.parentPath, entry.name)));
+    expect(bundleFiles.sort()).toEqual(['Contents/Info.plist', 'Contents/MacOS/attool', 'Contents/Resources/icon.icns']);
+    const signatures = [...retiredCommands, 'capture-config.json', 'recording-config.json', 'attool-capture-', 'attool-recording-', 'TESSDATA_PREFIX', 'GST_PLUGIN_SYSTEM_PATH_1_0', 'getDisplayMedia', 'MediaRecorder'];
+    for (const root of [dist, bundle]) {
+      for (const entry of readdirSync(root, { recursive: true, withFileTypes: true }).filter((item) => item.isFile())) {
+        const file = path.join(entry.parentPath, entry.name);
+        const bytes = readFileSync(file);
+        for (const signature of signatures) expect(bytes.includes(Buffer.from(signature)), `${file}: ${signature}`).toBe(false);
+      }
+    }
+  });
+});
 
 describe('retired built-in Image frontend contract', () => {
   it.each(retiredFrontendPaths)('removes %s', (file) => {
