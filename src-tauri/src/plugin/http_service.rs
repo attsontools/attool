@@ -2335,6 +2335,7 @@ impl ServiceClient {
 
 fn request_timeout(method: &str, params: &Value) -> Duration {
     match method {
+        "template.psd.import" => return Duration::from_secs(110),
         "image.ocr.run" | "image.capture.ocr" => return Duration::from_secs(130),
         "image.compress" | "image.convert" | "image.recording.save" => {
             return Duration::from_secs(300)
@@ -3404,6 +3405,17 @@ mod tests {
         );
         assert_eq!(
             request_timeout("data.tabs.list", &json!({})),
+            DEFAULT_REQUEST_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn template_psd_timeout_allows_packaged_bridge_startup_within_the_sdk_deadline() {
+        let budget = request_timeout("template.psd.import", &json!({}));
+        assert!(budget >= Duration::from_secs(60));
+        assert!(budget < Duration::from_secs(120));
+        assert_eq!(
+            request_timeout("template.templates.list", &json!({})),
             DEFAULT_REQUEST_TIMEOUT
         );
     }
