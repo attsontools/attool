@@ -2579,14 +2579,15 @@ async fn read_replies(
             }
             ServiceReply::Event { event } => {
                 let event = Value::Object(event);
-                let event = if app_id == "com.attson.image"
+                let wrapped = matches!(app_id.as_str(), "com.attson.image" | "com.attson.ai");
+                let event = if wrapped
                     && event.as_object().is_some_and(|v| v.len() == 1)
                 {
                     match event.get("event").filter(|v| v.is_object()) {
                         Some(inner) => inner.clone(),
                         None => continue,
                     }
-                } else if app_id == "com.attson.image" {
+                } else if wrapped {
                     continue;
                 } else {
                     event
@@ -3563,6 +3564,33 @@ mod tests {
         assert_eq!(event["id"], "download-1");
         assert_eq!(event["status"], "running");
         assert_eq!(event["progress"], 25);
+    }
+
+    #[tokio::test]
+    async fn forwards_ai_events_without_the_service_wire_envelope() {
+        use super::{read_replies, ClientState};
+        use tokio::{net::TcpStream, sync::{broadcast, watch}, time::timeout};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let (reader, _writer) = client.into_split();
+        let (events, mut received) = broadcast::channel(8);
+        let (disconnects, _) = watch::channel(None);
+        let task = tokio::spawn(read_replies(
+            BufReader::new(reader), Arc::new(Mutex::new(ClientState::default())),
+            events, disconnects, "com.attson.ai".into(),
+        ));
+        let event = json!({"type":"ai.message.delta","sessionId":"session-1",
+            "messageId":"message-1","sequence":1,"text":"streamed text"});
+        for frame in [
+            json!({"kind":"event","event":event,"unexpected":"field"}),
+            json!({"kind":"event","event":event}),
+        ] {
+            server.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+        }
+        let actual = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        task.abort();
+        assert_eq!(actual, event);
     }
 
     #[tokio::test]
