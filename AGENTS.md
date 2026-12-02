@@ -1,6 +1,6 @@
 # AGENTS.md
 
-个人桌面工具箱（Tauri 2 + Vue 3 + Naive UI）。平台内置主图模板、视频链接抽取、网络、AI 对话（多提供商多模型 AI 助手：OpenAI 兼容 / Anthropic Claude / 本地 Ollama，流式 Markdown + 会话侧栏 + 模型热切换）。图片工具（含跨平台截图与录屏）、Aria2 下载、剪贴板、HTTP 请求、编码转换、文本工具、生成器、时间工具与 JSON 工具通过官方 Catalog 作为独立应用按需安装；Aria2、剪贴板与 HTTP 使用 Host API 2.x + Native/Data Service 复用原有本地数据。
+个人桌面工具箱（Tauri 2 + Vue 3 + Naive UI）。平台内置主图模板、网络、AI 对话（多提供商多模型 AI 助手：OpenAI 兼容 / Anthropic Claude / 本地 Ollama，流式 Markdown + 会话侧栏 + 模型热切换）。视频链接抽取、图片工具（含跨平台截图与录屏）、Aria2 下载、剪贴板、HTTP 请求、编码转换、文本工具、生成器、时间工具与 JSON 工具通过官方 Catalog 作为独立应用按需安装；Aria2、剪贴板与 HTTP 使用 Host API 2.x + Native/Data Service 复用原有本地数据。
 
 ## 技术栈
 
@@ -14,7 +14,7 @@
 | 本地存储 | rusqlite（bundled SQLite） |
 | 图片与录屏 | Catalog `com.attson.image` + background Native Service；原生运行时随应用分发 |
 | 更新 | 自研 updater（Ed25519 签名 SHA256SUMS + 平台专用 apply 脚本，覆盖 mac/win/**Linux**） |
-| 外部命令 | PSD 解析器以 PyInstaller sidecar 随正式包分发；Aria2 runtime 只随独立应用分发 |
+| 外部命令 | PSD 解析器以 PyInstaller sidecar 随正式包分发；Video 与 Aria2 runtime 只随独立应用分发 |
 
 ## 常用命令
 
@@ -54,7 +54,6 @@ src/
 │   ├── plugins/                 # 应用管理、隔离 iframe、Host API 与 Catalog UI
 │   ├── ecommerce/               # 主图模板：TemplateTool + 5 子组件（图层树/属性/画布/资源/批量）
 │   ├── network/                 # 网络：URL 分解/Ping/端口/DNS
-│   ├── douyin/                  # 视频链接抽取（抖音，后端另支持 B站/小红书/YouTube）
 │   └── ai/                      # AI 对话：AiChatTool（容器）+ AiSessionList + AiMessageList
 │                                #   / AiMessageBubble + AiComposer + AiModelPicker
 │                                #   / AiSettingsModal + AiSystemPromptDrawer
@@ -74,7 +73,6 @@ src-tauri/
 │                                #   + scripts/{install-linux.sh, update-windows.bat}（embed）
 ├── src/ai/                      # AI 对话：mod / models / storage(SQLite) / session（cancel handle）
 │                                #   / commands / providers/{openai,anthropic,ollama}（统一 trait）
-├── src/{douyin,bilibili,xhs,youtube}.rs  # 单文件模块
 └── tauri.conf.json              # main 固定窗口 + 签名 plugin 辅助窗口
 
 .github/
@@ -195,6 +193,7 @@ AT.Tool_<v>_arm64.tar.gz
 - 不要把 `--bg-base` / `--text` 等 dark 假设硬写进选择器（应该让 `[data-theme=light]` 自动接管）
 - 不要在 `src/App.vue` 里塞业务逻辑 —— 当前只保留路由与平台装配；新增工具走独立组件
 - 不要把 Aria2 内置 UI、下载 commands、宿主 SQLite owner 或 bundled runtime 加回来；下载只通过 Catalog 应用、Host activation、Host API 2.x 和 Native Service 提供
+- 不要把 Video 内置 UI、解析 commands、平台 parser 或 yt-dlp/QuickJS runtime 加回来；视频只通过 Catalog 应用和 Native Service 提供
 - 不要把 HTTP 内置实现、宿主 HTTP SQLite owner 或旧 Tauri commands 加回来；HTTP 只通过 Catalog 应用、Host API 2.x 和 Native/Data Service 提供
 - 不要把图片、截图、钉图、录屏内置 UI、commands、快捷键、历史数据 owner 或 Tesseract/GStreamer runtime 加回来；图片只通过 Catalog 应用、Host API 2.x、通用辅助窗口与 background Native Service 提供
 - 不要把"电商图片处理"功能加回来（已弃，主图模板覆盖该场景）

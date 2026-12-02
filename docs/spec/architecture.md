@@ -10,7 +10,7 @@
 │  │                   SettingsModal /                       │
 │  │                   UpdateBanner / ...                    │
 │  ├─ ui/*             Panel / Kbd                          │
-│  ├─ <4 工具>/*       network / douyin /                    │
+│  ├─ <3 工具>/*       network /                    │
 │  │                   ecommerce / ai                       │
 │  │                   （懒加载）                             │
 │  ├─ composables/*    useTheme / useSidebarState /         │
@@ -26,20 +26,17 @@
 │  Rust（src-tauri/src/）                                  │
 │  ├─ build.rs         注入 updater 公钥 → OUT_DIR/*.pem     │
 │  ├─ lib.rs           run() + command 注册 + 接管标记       │
-│  ├─ embedded_runtime / bundled_tools  内置运行时释放与定位 │
 │  ├─ ecommerce/       模板 render / storage / psd_bridge   │
 │  ├─ network/         ping / port / dns                    │
 │  ├─ updater/         自研更新：check / verify / download / │
 │  │                   apply/{mac,win,linux} + embed scripts │
 │  ├─ plugin/          .atpkg 验签 / 安装 registry /         │
 │  │                   自定义协议 / Host API / service 代理   │
-│  └─ *.rs             douyin·bili·xhs·yt                   │
 │                                                          │
 │           ↕ Command::new / reqwest                        │
 │                                                          │
 │  内置运行时 / 系统能力                                     │
-│  ├─ psd-bridge sidecar    Python + psd-tools + yt-dlp    │
-│  ├─ QuickJS              YouTube challenge                │
+│  ├─ psd-bridge sidecar    Python + psd-tools    │
 │  ├─ gtk-layer-shell  Wayland plugin overlay 定位         │
 │  ├─ pkexec           Linux 升级提权（updater）             │
 │  └─ open / explorer / xdg-open    打开文件夹              │
@@ -100,7 +97,7 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 
 `com.attson.aria2` 已完成双制品、五目标正式 Release 与完整 Catalog 生命周期验证：独立 Tauri 与签名 `.atpkg` 复用同一 Vue UI 和 `ataria2-service`，service 通过跨平台文件锁独占 `${app_data_dir}/aria2`、SQLite、固定 aria2 1.37.0 runtime 和取消句柄。首次接管先要求宿主写入 capability，再写 `migrating` marker，并以 SQLite exclusive barrier 等待 marker 前的旧写事务完成；一致快照通过 schema、完整性和行数校验后切换为永久 `owned`。旧库保留只读，停用或卸载插件也不恢复旧 owner。生产 Publisher 已授权，`alpha.0` 的安装、真实下载、停启、卸载保留数据与重装恢复历史，以及 `alpha.0 → alpha.1` 升级、首启失败回滚和再次升级均已通过正式制品与生产 Catalog sequence 31 验证。宿主现只在旧根库存在时幂等写入 capability marker，不再包含第二套 UI、commands、SQLite owner、下载事件或 aria2c runtime；动态应用是唯一入口。
 
-`com.attson.video` 的独立 Tauri 与签名 `.atpkg` 复用同一 Vue 页面、`atvideo-service` 协议和固定的 yt-dlp 2026.10.21、yt-dlp-ejs 0.8.0、QuickJS-ng 0.17.0 runtime bytes。插件只声明 `host.theme.read`、`host.video.extract`、`host.clipboard.write`、`host.external.open`、`host.app.activate`，Host 与 service 共同限制五个视频方法、平台 host、精确参数和无凭证代理；30 秒平台/runtime 超时外由 standalone client 和 Host 各保留 35 秒响应预算。动态 Video 通过 `host.app.activate` 把有界 URL 批次交给动态 Aria2，Aria2 原子填入输入框但不自动创建任务。Linux x86_64 最终测试包已通过签名重装、全部 native hash/`0700` 权限、四平台解析、复制、外链、断线后 remount、停启、卸载重装和 Video 到 Aria2 流程；五目标原生 runner workflow、固定 SDK 提交、生产/测试签名隔离、runtime smoke、精确十资产和 Catalog 包布局已完成验证。生产 Publisher 已授权，`alpha.0 → alpha.1` 的安装、升级、失败回滚、停启、卸载和重装生命周期已通过生产 Catalog 验证；紧凑布局版 `alpha.2` 的五目标 Release 与生产 Catalog sequence 28 也已完成。宿主内置视频实现和共享 runtime 在退场 PR 合入前继续保留。
+`com.attson.video` 的独立 Tauri 与签名 `.atpkg` 复用同一 Vue 页面、`atvideo-service` 协议和固定的 yt-dlp 2026.10.21、yt-dlp-ejs 0.8.0、QuickJS-ng 0.17.0 runtime bytes。插件只声明 `host.theme.read`、`host.video.extract`、`host.clipboard.write`、`host.external.open`、`host.app.activate`，Host 与 service 共同限制五个视频方法、平台 host、精确参数和无凭证代理；30 秒平台/runtime 超时外由 standalone client 和 Host 各保留 35 秒响应预算。动态 Video 通过 `host.app.activate` 把有界 URL 批次交给动态 Aria2，Aria2 原子填入输入框但不自动创建任务。Linux x86_64 最终测试包已通过签名重装、全部 native hash/`0700` 权限、四平台解析、复制、外链、断线后 remount、停启、卸载重装和 Video 到 Aria2 流程；五目标原生 runner workflow、固定 SDK 提交、生产/测试签名隔离、runtime smoke、精确十资产和 Catalog 包布局已完成验证。生产 Publisher 已授权，`alpha.0 → alpha.1` 的安装、升级、失败回滚、停启、卸载和重装生命周期已通过生产 Catalog 验证；紧凑布局版 `alpha.2` 的五目标 Release 与生产 Catalog sequence 28 也已完成。宿主内置视频 UI、解析 commands、四个平台 parser、yt-dlp/QuickJS 和共享运行时准备流程已删除；只保留动态应用 transport 与 activation。
 
 ### 前端装配与应用外置
 
@@ -243,16 +240,10 @@ export function useTheme(
 | `network/` | 网络诊断 | `ping_host` / `check_ports` / `resolve_dns` |
 | `updater/` | 自研更新：check / verify / download / apply | `updater_get_state` / `updater_check` / `updater_download` / `updater_apply` / `updater_cancel` |
 | `plugin/` | 签名包校验、staging/registry、Catalog、隔离资源协议、Host API 与 Native Service supervisor | `plugin_inspect_package` / `plugin_install_package` / `plugin_list_installed` / `plugin_set_enabled` / `plugin_uninstall` / `plugin_connect_native_service` / `plugin_native_service_request` |
-| `douyin.rs` / `bilibili.rs` / `xhs.rs` / `youtube.rs` | 视频链接解析；YouTube 通过共享 Python sidecar 调用内置 yt-dlp / EJS / QuickJS | `extract_douyin_video` / `extract_bilibili_video` / `extract_youtube_video` / `resolve_douyin_url` |
 
-### 内置运行时
+### 应用运行时
 
-- `runtime-manifest.json` 仅固定视频工具仍需的 yt-dlp、yt-dlp-ejs 与 QuickJS-ng 的版本和来源校验值；Aria2 runtime 由 `ataria2` 自己发布，不进入宿主 manifest。
-- CI 在五个发布目标编译前准备并 smoke-test 对应资产；`build.rs` 只在 release 构建中要求资产完整，并把文件生成为 `include_bytes!` 定义嵌入主程序。
-- `embedded_runtime.rs` 把各运行时释放到用户缓存的 `attool/runtime/<name>/<version>/`。文件按内容校验，经同目录临时文件原子落盘；损坏文件会自动修复，旧版本目录尽力清理。
-- 正式版只使用内置运行时；debug 可通过 `ATTOOL_*` 环境变量指定开发程序，缺省时允许使用系统 `PATH`。
-- YouTube 与 PSD 导入复用同一个 PyInstaller sidecar，但使用独立调用模式和 JSON 输出。
-- 内置组件不自行更新，也不在首次调用时下载；它们只随通过 SHA256SUMS 和 Ed25519 校验的 AT Tool 更新升级。
+Video、Image 和 Aria2 的运行时只随各自独立应用发布，受签名包清单保护。宿主没有 runtime manifest、运行时下载或释放模块；主图模板退场前仍单独内嵌 PSD parser。通用 Linux 辅助窗口使用的 layer-shell 库继续随宿主分发。
 
 ### 图片与录屏应用边界
 
@@ -274,7 +265,7 @@ export function useTheme(
 ### `src-tauri/src/plugin/http_service.rs`
 
 - 只为已安装、已启用、带合法 `nativeService` 的应用启动或连接 service；入口文件仍由安装 registry 的 hash 契约约束。
-- 按 app 解析受控数据目录：HTTP 保持 `${app_data_dir}/http`，剪贴板使用 `${app_data_dir}/clipboard`，Aria2 使用 `${app_data_dir}/aria2`，主图模板使用 `${app_data_dir}/ecommerce`，其他应用使用 `${app_data_dir}/native-services/<appId>`；runtime 管理 endpoint/lease、并发启动、owned child 生命周期、版本协商、请求超时和稳定错误码。
+- 按 app 解析受控数据目录：HTTP 保持 `${app_data_dir}/http`，剪贴板使用 `${app_data_dir}/clipboard`，Aria2 使用 `${app_data_dir}/aria2`，主图模板使用全新的 `${app_data_dir}/native-services/com.attson.template`，其他应用使用 `${app_data_dir}/native-services/<appId>`；runtime 管理 endpoint/lease、并发启动、owned child 生命周期、版本协商、请求超时和稳定错误码。
 - `plugin_connect_native_service` 建立连接，`plugin_native_service_request` 代理 Host API 2.x 请求；service 事件带 `appId` 统一转发给 `PluginFrame`。
 - transport 只开放显式领域方法：HTTP 继续映射三项 `host.http.*` 权限，下载七个方法映射到 `host.download.tasks`，模板十三个项目方法映射到 `host.template.project`，抖音解析/抽取、小红书、B 站和 YouTube 五个方法映射到 `host.video.extract`；不提供任意 native service call。视频调用还按方法限制平台 URL host、精确参数字段及无凭证代理，并使用 35 秒 Host 请求预算给 service 内部 30 秒平台/runtime 超时留出稳定错误响应余量；未来 service 新增参数不会自动扩张既有权限。
 - 不实现 HTTP、下载或其他应用业务，也不持有业务 SQLite schema；业务状态均由各自版本化 service 拥有。
