@@ -86,8 +86,10 @@ describe('retired built-in AI frontend contract', () => {
     for (const path of retiredHostPaths) expect(existsSync(path), path).toBe(false);
 
     const host = readFileSync('src-tauri/src/lib.rs', 'utf8');
+    const service = readFileSync('src-tauri/src/plugin/http_service.rs', 'utf8');
+    expect(service).toContain('#[cfg(all(test, unix))]\n#[path = "extracted_production_tests.rs"]');
     const rust = readdirSync('src-tauri/src', { recursive: true })
-      .filter((entry) => entry.endsWith('.rs'))
+      .filter((entry) => entry.endsWith('.rs') && entry !== 'plugin/extracted_production_tests.rs')
       .map((entry) => readFileSync(path.join('src-tauri/src', entry), 'utf8'))
       .join('\n');
     expect(rust).not.toContain('pub mod ai');
