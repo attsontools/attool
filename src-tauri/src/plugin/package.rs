@@ -601,6 +601,7 @@ fn validate_manifest(
                 | "host.ui.shortcuts"
                 | "host.image.process"
                 | "host.image.capture"
+                | "host.network.diagnostics"
         )
     }) {
         return Err(PackageError::new(
@@ -684,6 +685,7 @@ fn validate_manifest(
             || permission == "host.ui.shortcuts"
             || permission == "host.image.process"
             || permission == "host.image.capture"
+            || permission == "host.network.diagnostics"
     });
     if (host_min.major == 2) != manifest.native_service.is_some()
         || (requests_native_service && manifest.native_service.is_none())
@@ -1182,6 +1184,34 @@ mod tests {
         let package = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys).unwrap();
 
         assert_eq!(package.permissions, ["host.template.project"]);
+    }
+
+    #[test]
+    fn accepts_network_diagnostics_only_with_a_host_api_two_native_service() {
+        let (_directory, path, signing_key) = native_service_package(
+            "0.1.0-alpha.0",
+            1,
+            None,
+            "2.0.0",
+            serde_json::json!(["host.network.diagnostics"]),
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), signing_key.verifying_key())]);
+
+        let package = inspect_package(&path, &HostEnvironment::current("2.0.0"), &keys).unwrap();
+        assert_eq!(package.permissions, ["host.network.diagnostics"]);
+
+        let index = b"<!doctype html><title>Network</title>";
+        let (_directory, path, signing_key) = package_with_index(
+            index,
+            index,
+            "com.attson.network",
+            "0.1.0-alpha.0",
+            "[\"host.network.diagnostics\"]",
+        );
+        let keys = HashMap::from([("attool-p0-test".to_string(), signing_key.verifying_key())]);
+        let error = inspect_package(&path, &HostEnvironment::current("1.0.0"), &keys)
+            .expect_err("network diagnostics require a Host API 2 signed native service");
+        assert_eq!(error.code, "PLUGIN_NATIVE_SERVICE_REQUIRED");
     }
 
     #[test]

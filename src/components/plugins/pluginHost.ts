@@ -56,6 +56,11 @@ const VIDEO_EXTRACT_HOSTS: Record<string, ReadonlySet<string>> = {
   'video.bilibili.extract': new Set(['www.bilibili.com', 'm.bilibili.com', 'b23.tv']),
   'video.youtube.extract': new Set(['www.youtube.com', 'youtube.com', 'm.youtube.com', 'youtu.be'])
 };
+const NETWORK_DIAGNOSTIC_METHODS = new Set([
+  'network.ping',
+  'network.ports.check',
+  'network.dns.resolve'
+]);
 
 type RpcBase = {
   jsonrpc: '2.0';
@@ -645,6 +650,8 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         return dispatchTemplateRequest(request);
       case 'host.video.extract':
         return dispatchVideoRequest(request);
+      case 'host.network.diagnostics':
+        return dispatchNetworkRequest(request);
       default:
         throw new RpcDispatchError('HOST_METHOD_NOT_FOUND', 'Host API method was not found', -32601);
     }
@@ -844,6 +851,28 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       if (revision !== pinActivationRevision || releasedImageResources.has(String(resourceId))) return;
       post({ jsonrpc: '2.0', apiVersion, appId: options.app.appId, method: 'host.ui.activated', params: { windowId: 'pin', payload: resource } });
     } catch { /* Pin activations require a live image in this frame. */ }
+  }
+  async function dispatchNetworkRequest(request: RpcRequest) {
+    requirePermission('host.network.diagnostics');
+    if (!options.requestNativeService) {
+      throw new RpcDispatchError('NATIVE_SERVICE_NOT_CONNECTED', 'Native service is unavailable');
+    }
+    const params = exactRecord(request.params, ['method', 'params'], 'params');
+    const method = requiredString(params.method, 'method', 128);
+    if (!NETWORK_DIAGNOSTIC_METHODS.has(method)) {
+      throw new RpcDispatchError(
+        'HOST_NETWORK_METHOD_DENIED',
+        'Network service method is not allowed for host.network.diagnostics',
+        -32003
+      );
+    }
+    if (!Object.prototype.hasOwnProperty.call(params, 'params')) throw invalidParams('params');
+    const serviceParams = validateNetworkParams(method, params.params);
+    try {
+      return await options.requestNativeService(method, serviceParams);
+    } catch (reason) {
+      throw networkServiceError(reason);
+    }
   }
 
   function notifyNativeServiceEvent(event: unknown) {
@@ -1297,6 +1326,92 @@ function exactRecord(value: unknown, fields: readonly string[], field: string) {
   return record;
 }
 
+function validateNetworkParams(method: string, value: unknown): Record<string, unknown> {
+  const fields = method === 'network.ping'
+    ? ['host', 'count', 'timeoutSeconds']
+    : method === 'network.ports.check'
+      ? ['host', 'ports', 'timeoutMs']
+      : ['host'];
+  const params = exactRecord(value, fields, 'params');
+  const host = validateNetworkHost(params.host);
+  if (method === 'network.ping') {
+    return {
+      host,
+      count: requiredInteger(params.count, 'params.count', 1, 20),
+      timeoutSeconds: requiredInteger(params.timeoutSeconds, 'params.timeoutSeconds', 1, 30)
+    };
+  }
+  if (method === 'network.ports.check') {
+    const ports = requiredString(params.ports, 'params.ports', 8192).trim();
+    validatePortSpec(ports);
+    return {
+      host,
+      ports,
+      timeoutMs: requiredInteger(params.timeoutMs, 'params.timeoutMs', 200, 15_000)
+    };
+  }
+  return { host };
+}
+
+function validateNetworkHost(value: unknown) {
+  if (typeof value !== 'string') throw invalidParams('params.host');
+  const host = value.trim();
+  if (
+    host.length === 0
+    || [...host].length > 253
+    || host.startsWith('-')
+    || [...host].some((character) => /\s/u.test(character) || isControlCharacter(character))
+  ) {
+    throw invalidParams('params.host');
+  }
+  return host;
+}
+
+function isControlCharacter(value: string) {
+  const codePoint = value.codePointAt(0) ?? 0;
+  return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+}
+
+function requiredInteger(
+  value: unknown,
+  field: string,
+  minimum: number,
+  maximum: number
+) {
+  if (!Number.isInteger(value) || (value as number) < minimum || (value as number) > maximum) {
+    throw invalidParams(field);
+  }
+  return value as number;
+}
+
+function validatePortSpec(spec: string) {
+  if (spec.length === 0 || spec.length > 8192) throw invalidParams('params.ports');
+  const ports = new Set<number>();
+  for (const rawPart of spec.split(',')) {
+    const part = rawPart.trim();
+    if (part.length === 0) throw invalidParams('params.ports');
+    const range = part.split('-');
+    if (range.length > 2) throw invalidParams('params.ports');
+    const start = parsePort(range[0]);
+    const end = range.length === 2 ? parsePort(range[1]) : start;
+    if (start > end) throw invalidParams('params.ports');
+    for (let port = start; port <= end; port += 1) {
+      ports.add(port);
+      if (ports.size > 1000) throw invalidParams('params.ports');
+    }
+  }
+}
+
+function parsePort(value: string) {
+  const normalized = value.trim();
+  if (!/^\d+$/.test(normalized)) throw invalidParams('params.ports');
+  const port = Number(normalized);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw invalidParams('params.ports');
+  }
+  return port;
+}
+
 function requiredString(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throw invalidParams(field);
@@ -1387,4 +1502,20 @@ function uiUnavailable() {
 function boundedNumber(value: unknown, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw invalidParams('geometry');
   return value;
+}
+
+function networkServiceError(reason: unknown) {
+  if (typeof reason === 'object' && reason !== null) {
+    const error = reason as { code?: unknown };
+    if (
+      typeof error.code === 'string'
+      && /^(?:NETWORK|NATIVE_SERVICE)_[A-Z0-9_]{1,112}$/.test(error.code)
+    ) {
+      return new RpcDispatchError(error.code, 'Network diagnostics request failed');
+    }
+  }
+  return new RpcDispatchError(
+    'NATIVE_SERVICE_REQUEST_FAILED',
+    'Network diagnostics request failed'
+  );
 }

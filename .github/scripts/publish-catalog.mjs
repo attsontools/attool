@@ -501,6 +501,25 @@ function requireApplicationPackageLayout(application, manifest) {
     verifyImageManifest(manifest);
     return;
   }
+  if (application.appId === 'com.attson.network') {
+    const windows = manifest.target.os === 'windows';
+    const serviceEntry = `native/atnetwork-service${windows ? '.exe' : ''}`;
+    requireEqual(manifest.nativeService?.entry, serviceEntry, 'Network native service entry');
+    requireEqual(manifest.nativeService?.version, manifest.version, 'Network native service version');
+    requireEqual(manifest.nativeService?.protocolVersion, 1, 'Network native service protocol');
+    const expectedFiles = ['LICENSE', serviceEntry, 'ui/index.html'].sort();
+    const actualFiles = Object.keys(manifest.files).sort();
+    const missingFiles = expectedFiles.filter((relative) => !manifest.files[relative]);
+    const unexpectedFiles = actualFiles.filter(
+      (relative) => !expectedFiles.includes(relative) && !relative.startsWith('ui/')
+    );
+    if (missingFiles.length > 0 || unexpectedFiles.length > 0) {
+      throw new Error(
+        `Network package files mismatch: missing ${JSON.stringify(missingFiles)}, unexpected ${JSON.stringify(unexpectedFiles)}`
+      );
+    }
+    return;
+  }
   if (application.appId === 'com.attson.clipboard') {
     const windows = manifest.target.os === 'windows';
     const serviceEntry = `native/atclipboard-service${windows ? '.exe' : ''}`;

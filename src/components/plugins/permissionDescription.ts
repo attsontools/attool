@@ -11,6 +11,7 @@ const DESCRIPTIONS: Record<string, string> = {
   'host.clipboard.write': '写入系统剪贴板',
   'host.external.open': '使用系统默认应用打开外部链接',
   'host.video.extract': '解析视频链接',
+  'host.network.diagnostics': '执行 Ping、TCP 端口检查和系统 DNS 解析。',
   'host.ui.auxiliary': '打开该应用已签名声明的辅助窗口。',
   'host.ui.shortcuts': '注册和管理该应用的全局快捷键。',
   'host.image.process': '处理你选择的图片，包括压缩、格式转换、EXIF 和 OCR。',

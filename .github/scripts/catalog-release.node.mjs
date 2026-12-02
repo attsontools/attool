@@ -39,6 +39,7 @@ const aria2PublisherKeyId = 'attson-aria2-2026-01';
 const clipboardPublisherKeyId = 'attson-clipboard-2026-01';
 const templatePublisherKeyId = 'attson-template-2026-01';
 const videoPublisherKeyId = 'attson-video-2026-01';
+const networkPublisherKeyId = 'attson-network-2026-01';
 const codecApplication = await loadCatalogApplication('com.attson.codec');
 const textApplication = await loadCatalogApplication('com.attson.text');
 const httpApplication = await loadCatalogApplication('com.attson.http');
@@ -63,7 +64,8 @@ const root = {
       trustKey(aria2PublisherKeyId),
       trustKey(clipboardPublisherKeyId),
       trustKey(templatePublisherKeyId),
-      trustKey(videoPublisherKeyId)
+      trustKey(videoPublisherKeyId),
+      trustKey(networkPublisherKeyId)
     ]
   }]
 };
@@ -317,6 +319,44 @@ describe('Catalog release generation', () => {
 
     assert.deepEqual(await loadCatalogApplication('com.attson.image'), expected);
     assert.deepEqual(await loadCatalogApplicationBySlug('image'), expected);
+  });
+
+  it('loads Network Host API 2.x release policy and its Publisher contract', async () => {
+    const expected = {
+      appId: 'com.attson.network',
+      slug: 'network',
+      repository: 'attsontools/atnetwork',
+      artifactPrefix: 'AT.Network',
+      name: '网络工具',
+      description: 'URL 分析 / Ping / 端口检查 / DNS',
+      publisherId: 'com.attson',
+      publisherKeySecret: 'ATNETWORK_PUBLISHER_KEY_ID',
+      icon: 'wifi',
+      hostApi: { min: '2.0.0', max: '2.x' },
+      permissions: ['host.theme.read', 'host.network.diagnostics']
+    };
+
+    assert.deepEqual(await loadCatalogApplication('com.attson.network'), expected);
+    assert.deepEqual(await loadCatalogApplicationBySlug('network'), expected);
+  });
+
+  it('creates the Network release contract for all five supported targets', async () => {
+    const application = await loadCatalogApplication('com.attson.network');
+    const catalog = createCatalog({
+      root,
+      previousCatalog,
+      application,
+      release: networkRelease(),
+      catalogKeyId,
+      publisherKeyId: networkPublisherKeyId,
+      generatedAt,
+      expiresAt
+    });
+
+    assert.deepEqual(
+      catalog.apps.at(-1).channels.stable.artifacts.map(({ os, arch }) => `${os}/${arch}`),
+      ['linux/aarch64', 'linux/x86_64', 'macos/aarch64', 'macos/x86_64', 'windows/x86_64']
+    );
   });
 
   it('rejects ambiguous or out-of-scope application registry entries', async () => {
@@ -1021,6 +1061,77 @@ describe('Catalog release generation', () => {
     }
   });
 
+  it('requires only the signed Network service and application payload', async () => {
+    const application = await loadCatalogApplication('com.attson.network');
+    const directory = await mkdtemp(path.join(tmpdir(), 'attool-network-catalog-test-'));
+    const publisherKeys = generateKeyPairSync('ed25519');
+    const packageRoot = structuredClone(root);
+    packageRoot.publishers[0].keys[7].publicKey = rawPublicKey(publisherKeys.publicKey);
+    const inspect = (packagePath) => inspectPluginPackage({
+      packagePath,
+      application,
+      root: packageRoot,
+      publishedAt: generatedAt,
+      expectedVersion: version,
+      expectedPublisherKeyId: networkPublisherKeyId
+    });
+    try {
+      const packagePath = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        { application, publisherKeyId: networkPublisherKeyId }
+      );
+      const inspected = await inspect(packagePath);
+      assert.equal(inspected.manifest.nativeService.entry, 'native/atnetwork-service');
+      assert.deepEqual(Object.keys(inspected.manifest.files).sort(), [
+        'LICENSE',
+        'native/atnetwork-service',
+        'ui/assets/app.js',
+        'ui/index.html'
+      ]);
+
+      const extraNative = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        {
+          application,
+          publisherKeyId: networkPublisherKeyId,
+          extraFile: 'native/ping'
+        }
+      );
+      await assert.rejects(() => inspect(extraNative), /Network package files/);
+
+      const wrongEntry = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'linux',
+        'x86_64',
+        {
+          application,
+          publisherKeyId: networkPublisherKeyId,
+          serviceEntryOverride: 'native/athttp-service'
+        }
+      );
+      await assert.rejects(() => inspect(wrongEntry), /Network native service entry/);
+
+      const windowsPackage = await createPluginPackage(
+        directory,
+        publisherKeys.privateKey,
+        'windows',
+        'x86_64',
+        { application, publisherKeyId: networkPublisherKeyId }
+      );
+      const windows = await inspect(windowsPackage);
+      assert.equal(windows.manifest.nativeService.entry, 'native/atnetwork-service.exe');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('prepares a Video Catalog release from five signed service and runtime packages', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'attool-video-release-test-'));
     const rootKeys = generateKeyPairSync('ed25519');
@@ -1435,6 +1546,33 @@ function textArtifact(os, arch) {
   };
 }
 
+function networkRelease() {
+  return {
+    tagName,
+    publishedAt: '2026-11-11T00:00:00Z',
+    notes: 'Network production drill',
+    assets: [
+      networkArtifact('linux', 'aarch64'),
+      networkArtifact('linux', 'x86_64'),
+      networkArtifact('macos', 'aarch64'),
+      networkArtifact('macos', 'x86_64'),
+      networkArtifact('windows', 'x86_64')
+    ]
+  };
+}
+
+function networkArtifact(os, arch) {
+  const fileName = `AT.Network_${version}_${os}_${arch}.atpkg`;
+  return {
+    os,
+    arch,
+    fileName,
+    size: 4096,
+    sha256: 'c'.repeat(64),
+    url: `https://github.com/attsontools/atnetwork/releases/download/${tagName}/${fileName}`
+  };
+}
+
 function rawPublicKey(publicKey) {
   const jwk = publicKey.export({ format: 'jwk' });
   return Buffer.from(jwk.x, 'base64url').toString('base64');
@@ -1472,6 +1610,8 @@ async function createPluginPackage(
           ? `attemplate-service${os === 'windows' ? '.exe' : ''}`
           : application.appId === 'com.attson.video'
             ? `atvideo-service${os === 'windows' ? '.exe' : ''}`
+            : application.appId === 'com.attson.network'
+              ? `atnetwork-service${os === 'windows' ? '.exe' : ''}`
             : 'athttp-service';
     await mkdir(native, { recursive: true });
     await writeFile(path.join(native, serviceName), service);
@@ -1543,6 +1683,18 @@ async function createPluginPackage(
       [`native/qjs${extension}`]: Buffer.from(`quickjs-${os}-${arch}`),
       'runtime-manifest.json': Buffer.from('{"runtime":"video fixture"}'),
       'ui/assets/app.js': Buffer.from('console.log("video fixture")')
+    };
+    for (const [relative, bytes] of Object.entries(payloads)) {
+      if (relative === omitFile) continue;
+      await mkdir(path.dirname(path.join(stage, relative)), { recursive: true });
+      await writeFile(path.join(stage, relative), bytes);
+      files[relative] = createHash('sha256').update(bytes).digest('hex');
+    }
+  }
+  if (application.appId === 'com.attson.network') {
+    const payloads = {
+      LICENSE: Buffer.from('AT Network license fixture'),
+      'ui/assets/app.js': Buffer.from('console.log("network fixture")')
     };
     for (const [relative, bytes] of Object.entries(payloads)) {
       if (relative === omitFile) continue;

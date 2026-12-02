@@ -1973,6 +1973,9 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
         | "video.xhs.extract"
         | "video.bilibili.extract"
         | "video.youtube.extract" => Ok("host.video.extract"),
+        "network.ping" | "network.ports.check" | "network.dns.resolve" => {
+            Ok("host.network.diagnostics")
+        }
         "clipboard.history.list"
         | "clipboard.history.get"
         | "clipboard.history.pin"
@@ -2322,6 +2325,32 @@ fn request_timeout(method: &str, params: &Value) -> Duration {
         }
         _ => {}
     }
+    if method == "network.dns.resolve" {
+        return Duration::from_secs(30);
+    }
+    if method == "network.ping" {
+        let count = params
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 20);
+        let timeout_seconds = params
+            .get("timeoutSeconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(30)
+            .clamp(1, 30);
+        return Duration::from_secs(count * timeout_seconds + 10);
+    }
+    if method == "network.ports.check" {
+        let port_count = network_port_count(params).unwrap_or(1000) as u64;
+        let timeout_ms = params
+            .get("timeoutMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(15_000)
+            .clamp(200, 15_000);
+        let batches = port_count.div_ceil(32);
+        return Duration::from_millis(batches * timeout_ms + 10_000);
+    }
     if matches!(
         method,
         "video.douyin.resolve"
@@ -2342,6 +2371,44 @@ fn request_timeout(method: &str, params: &Value) -> Duration {
         .unwrap_or(DEFAULT_REQUEST_TIMEOUT.as_secs())
         .clamp(1, 300);
     Duration::from_secs(seconds + 5)
+}
+
+fn network_port_count(params: &Value) -> Option<usize> {
+    let spec = params.get("ports")?.as_str()?;
+    if spec.is_empty() || spec.len() > 8192 {
+        return None;
+    }
+    let mut ports = HashSet::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        let (start, end) = if let Some((start, end)) = part.split_once('-') {
+            if end.contains('-') {
+                return None;
+            }
+            (parse_timeout_port(start)?, parse_timeout_port(end)?)
+        } else {
+            let port = parse_timeout_port(part)?;
+            (port, port)
+        };
+        if start > end {
+            return None;
+        }
+        for port in start..=end {
+            ports.insert(port);
+            if ports.len() > 1000 {
+                return None;
+            }
+        }
+    }
+    (!ports.is_empty()).then_some(ports.len())
+}
+
+fn parse_timeout_port(value: &str) -> Option<u16> {
+    let port = value.trim().parse::<u16>().ok()?;
+    (port > 0).then_some(port)
 }
 
 impl From<ErrorEnvelope> for NativeServiceError {
@@ -3216,6 +3283,19 @@ mod tests {
     }
 
     #[test]
+    fn maps_only_declared_network_service_methods_to_permissions() {
+        for method in ["network.ping", "network.ports.check", "network.dns.resolve"] {
+            assert_eq!(
+                required_permission(method).unwrap(),
+                "host.network.diagnostics"
+            );
+        }
+        let error = required_permission("network.process.spawn").unwrap_err();
+        assert_eq!(error.code, "NATIVE_SERVICE_METHOD_NOT_FOUND");
+        assert!(required_permission("network.dns.mx").is_err());
+    }
+
+    #[test]
     fn maps_native_service_data_directories_without_moving_http_data() {
         let root = Path::new("/tmp/attool-data");
         assert_eq!(
@@ -3272,6 +3352,35 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[test]
+    fn network_request_timeouts_follow_the_validated_diagnostics_budget() {
+        assert_eq!(
+            request_timeout(
+                "network.ping",
+                &json!({ "host": "example.com", "count": 20, "timeoutSeconds": 30 })
+            ),
+            Duration::from_secs(610)
+        );
+        assert_eq!(
+            request_timeout(
+                "network.ports.check",
+                &json!({ "host": "example.com", "ports": "80,443", "timeoutMs": 2000 })
+            ),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            request_timeout(
+                "network.ports.check",
+                &json!({ "host": "example.com", "ports": "1-1000", "timeoutMs": 15000 })
+            ),
+            Duration::from_secs(490)
+        );
+        assert_eq!(
+            request_timeout("network.dns.resolve", &json!({ "host": "example.com" })),
+            Duration::from_secs(30)
+        );
     }
 
     #[tokio::test]

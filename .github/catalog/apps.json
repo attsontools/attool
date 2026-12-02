@@ -217,6 +217,25 @@
         "host.image.process",
         "host.image.capture"
       ]
+    },
+    {
+      "appId": "com.attson.network",
+      "slug": "network",
+      "repository": "attsontools/atnetwork",
+      "artifactPrefix": "AT.Network",
+      "name": "网络工具",
+      "description": "URL 分析 / Ping / 端口检查 / DNS",
+      "publisherId": "com.attson",
+      "publisherKeySecret": "ATNETWORK_PUBLISHER_KEY_ID",
+      "icon": "wifi",
+      "hostApi": {
+        "min": "2.0.0",
+        "max": "2.x"
+      },
+      "permissions": [
+        "host.theme.read",
+        "host.network.diagnostics"
+      ]
     }
   ]
 }

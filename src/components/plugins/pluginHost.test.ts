@@ -94,6 +94,20 @@ const video: InstalledPlugin = {
   }
 };
 
+const network: InstalledPlugin = {
+  ...codec,
+  appId: 'com.attson.network',
+  name: '网络工具',
+  permissions: ['host.network.diagnostics'],
+  nativeService: {
+    entry: 'native/atnetwork-service',
+    version: '0.1.0-alpha.0',
+    sha256: 'f'.repeat(64),
+    protocolVersion: 1,
+    lifecycle: 'onDemand'
+  }
+};
+
 const clipboard: InstalledPlugin = {
   ...codec,
   appId: 'com.attson.clipboard',
@@ -394,6 +408,143 @@ describe('plugin host session', () => {
       expect(port.sent.at(-1)).toMatchObject({ id, error: { data: { code } } });
     }
     expect(requestNativeService).toHaveBeenCalledTimes(5);
+  });
+
+  it('routes only the three validated network diagnostics methods', async () => {
+    const port = new FakePort();
+    const requestNativeService = vi.fn(async (method: string) => ({ method }));
+    createPluginHostSession({
+      app: network,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService
+    });
+    const send = (id: string, params: unknown): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: network.appId,
+      method: 'host.network.diagnostics', params
+    });
+    port.receive({ ...send('1', {}), method: 'host.handshake' });
+    await flush();
+
+    const allowed = [
+      ['network.ping', { host: 'example.com', count: 4, timeoutSeconds: 2 }],
+      ['network.ports.check', { host: 'example.com', ports: '80,443,80', timeoutMs: 2000 }],
+      ['network.dns.resolve', { host: '2001:db8::1' }]
+    ] as const;
+    for (const [index, [method, params]] of allowed.entries()) {
+      port.receive(send(String(index + 2), { method, params }));
+      await flush();
+    }
+
+    expect(requestNativeService.mock.calls).toEqual(
+      allowed.map(([method, params]) => [method, params])
+    );
+  });
+
+  it('rejects unauthorized, unknown, and malformed network diagnostics requests', async () => {
+    const invoke = async (app: InstalledPlugin, id: string, params: unknown) => {
+      const port = new FakePort();
+      const requestNativeService = vi.fn();
+      createPluginHostSession({
+        app,
+        port,
+        theme: () => 'dark',
+        notify: vi.fn(),
+        saveFile: vi.fn(),
+        requestNativeService
+      });
+      const send = (requestId: string, requestParams: unknown): HostRpcMessage => ({
+        jsonrpc: '2.0', id: requestId, apiVersion: '2.0', appId: app.appId,
+        method: 'host.network.diagnostics', params: requestParams
+      });
+      port.receive({ ...send('handshake', {}), method: 'host.handshake' });
+      await flush();
+      port.receive(send(id, params));
+      await flush();
+      return { response: port.sent.at(-1), requestNativeService };
+    };
+
+    const denied = await invoke(
+      { ...network, permissions: [] },
+      'permission',
+      { method: 'network.dns.resolve', params: { host: 'example.com' } }
+    );
+    expect(denied.response).toMatchObject({
+      id: 'permission', error: { data: { code: 'HOST_PERMISSION_DENIED' } }
+    });
+    expect(denied.requestNativeService).not.toHaveBeenCalled();
+
+    const unknown = await invoke(
+      network,
+      'unknown',
+      { method: 'network.process.spawn', params: {} }
+    );
+    expect(unknown.response).toMatchObject({
+      id: 'unknown', error: { data: { code: 'HOST_NETWORK_METHOD_DENIED' } }
+    });
+    expect(unknown.requestNativeService).not.toHaveBeenCalled();
+
+    const invalid = [
+      { method: 'network.ping', params: { host: 'example.com', count: 4, timeoutSeconds: 2 }, extra: true },
+      { method: 'network.ping', params: { host: 'example.com', count: 4, timeoutSeconds: 2, extra: true } },
+      { method: 'network.ping', params: { host: '-example.com', count: 4, timeoutSeconds: 2 } },
+      { method: 'network.ping', params: { host: 'bad host', count: 4, timeoutSeconds: 2 } },
+      { method: 'network.ping', params: { host: 'x'.repeat(254), count: 4, timeoutSeconds: 2 } },
+      { method: 'network.ping', params: { host: 'example.com', count: 0, timeoutSeconds: 2 } },
+      { method: 'network.ping', params: { host: 'example.com', count: 21, timeoutSeconds: 2 } },
+      { method: 'network.ping', params: { host: 'example.com', count: 4, timeoutSeconds: 31 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '0', timeoutMs: 2000 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '10-1', timeoutMs: 2000 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '1-1001', timeoutMs: 2000 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '1,'.repeat(4097), timeoutMs: 2000 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '80', timeoutMs: 199 } },
+      { method: 'network.ports.check', params: { host: 'example.com', ports: '80', timeoutMs: 15001 } },
+      { method: 'network.dns.resolve', params: { host: 'example.com', family: 'A' } }
+    ];
+    for (const [index, params] of invalid.entries()) {
+      const result = await invoke(network, `invalid-${index}`, params);
+      expect(result.response).toMatchObject({
+        id: `invalid-${index}`, error: { data: { code: 'HOST_INVALID_PARAMS' } }
+      });
+      expect(result.requestNativeService).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not expose native network service error details', async () => {
+    const port = new FakePort();
+    createPluginHostSession({
+      app: network,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService: vi.fn(async () => {
+        throw {
+          code: 'NETWORK_PING_START_FAILED',
+          message: '/Users/alice/private/bin/ping failed\ninternal stack'
+        };
+      })
+    });
+    const send = (id: string, method: string, params: unknown): HostRpcMessage => ({
+      jsonrpc: '2.0', id, apiVersion: '2.0', appId: network.appId, method, params
+    });
+    port.receive(send('1', 'host.handshake', {}));
+    await flush();
+    port.receive(send('2', 'host.network.diagnostics', {
+      method: 'network.ping',
+      params: { host: 'example.com', count: 4, timeoutSeconds: 2 }
+    }));
+    await flush();
+
+    expect(port.sent.at(-1)).toMatchObject({
+      id: '2',
+      error: {
+        message: 'Network diagnostics request failed',
+        data: { code: 'NETWORK_PING_START_FAILED' }
+      }
+    });
   });
 
   it('opens only signed auxiliary windows and delivers activation to the target session', async () => {
