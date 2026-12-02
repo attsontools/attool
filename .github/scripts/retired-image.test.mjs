@@ -146,15 +146,14 @@ describe('retired Host Image runtime', () => {
     expect(readFileSync('src-tauri/Cargo.toml', 'utf8')).not.toMatch(/^(?:kamadak-exif|xcap|core-graphics|core-foundation|gstreamer|gstreamer-app|wl-clipboard-rs)\s*=/m);
   });
 
-  it('does not bundle Image runtimes while preserving Template and Video builds', () => {
+  it('does not bundle Image runtimes while preserving Template builds', () => {
     expect(JSON.parse(readFileSync('package.json', 'utf8')).dependencies).not.toHaveProperty('@tauri-apps/plugin-global-shortcut');
-    for (const file of ['src-tauri/build.rs', 'src-tauri/runtime-manifest.json', 'src-tauri/tauri.conf.json',
-      '.github/workflows/build.yml', '.github/scripts/prepare-runtime.mjs', '.github/scripts/smoke-runtime.mjs', 'src-tauri/src/bundled_tools.rs', 'src-tauri/THIRD_PARTY_NOTICES.md']) {
+    for (const file of ['src-tauri/build.rs', 'src-tauri/tauri.conf.json', '.github/workflows/build.yml']) {
       const source = readFileSync(file, 'utf8');
       expect(source, file).not.toMatch(/tesseract|tessdata|gstreamer|vcpkg|libvpx|native-runtime-cache/i);
     }
     expect(readFileSync('src-tauri/Cargo.toml', 'utf8')).toMatch(/^image\s*=/m);
-    expect(readFileSync('src-tauri/build.rs', 'utf8')).toContain('QUICKJS');
+    expect(readFileSync('src-tauri/build.rs', 'utf8')).not.toContain('QUICKJS');
     expect(readFileSync('src-tauri/tauri.conf.json', 'utf8')).toContain('build:psd-sidecar');
   });
 

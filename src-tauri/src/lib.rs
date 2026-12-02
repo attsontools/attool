@@ -1,9 +1,7 @@
 pub mod ai;
-mod bundled_tools;
 #[cfg(target_os = "linux")]
 mod capture_command;
 pub mod ecommerce;
-mod embedded_runtime;
 #[cfg(target_os = "linux")]
 mod gpu_linux;
 pub mod network;
@@ -206,10 +204,6 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            #[cfg(not(debug_assertions))]
-            bundled_tools::notices()
-                .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-
             #[cfg(target_os = "linux")]
             if let Err(error) = capture_command::start_listener(app.handle()) {
                 eprintln!("{error}");

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
     // Cargo:rustc-env is single-line; write PEM to $OUT_DIR/verify_public_key.pem
@@ -36,92 +36,5 @@ fn main() {
         bridge.display()
     );
 
-    let runtime_root =
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
-            .join("binaries")
-            .join("runtime")
-            .join(&target);
-    println!("cargo:rerun-if-changed={}", runtime_root.display());
-    generate_bundled_tools(&runtime_root);
-
     tauri_build::build()
-}
-
-fn generate_bundled_tools(runtime_root: &Path) {
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let destination = out_dir.join("bundled_tools.rs");
-    let release = std::env::var("PROFILE").as_deref() == Ok("release");
-    if release && !runtime_root.is_dir() {
-        panic!(
-            "bundled runtime is missing for {}; run pnpm build:runtime",
-            runtime_root.display()
-        );
-    }
-
-    let mut generated = String::new();
-    let runtimes = [
-        ("QUICKJS", "quickjs", executable_path("qjs")),
-        ("NOTICES", "notices", "THIRD_PARTY_NOTICES.md".to_string()),
-    ];
-    for (constant, directory, entrypoint) in runtimes {
-        let root = runtime_root.join(directory);
-        let version =
-            fs::read_to_string(root.join("VERSION")).unwrap_or_else(|_| "development".to_string());
-        let version = version.trim();
-        let mut files = Vec::new();
-        collect_files(&root, &root, &mut files);
-        files.retain(|(relative, _)| relative != "VERSION");
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        if release && (files.is_empty() || !root.join(&entrypoint).exists()) {
-            panic!(
-                "bundled {directory} runtime is incomplete in {}",
-                root.display()
-            );
-        }
-        generated.push_str(&format!(
-            "pub static {constant}_FILES: &[EmbeddedFile] = &[\n"
-        ));
-        for (relative, path) in files {
-            let executable = relative.starts_with("bin/");
-            generated.push_str(&format!(
-                "    EmbeddedFile {{ relative_path: {relative:?}, bytes: include_bytes!({path:?}), executable: {executable} }},\n",
-                path = path.to_string_lossy()
-            ));
-        }
-        generated.push_str("];\n");
-        generated.push_str(&format!(
-            "pub static {constant}: EmbeddedRuntime = EmbeddedRuntime {{ name: {directory:?}, version: {version:?}, entrypoint: {entrypoint:?}, files: {constant}_FILES }};\n"
-        ));
-    }
-    fs::write(destination, generated).expect("write bundled_tools.rs");
-}
-
-fn executable_path(name: &str) -> String {
-    if std::env::var("TARGET")
-        .map(|target| target.contains("windows"))
-        .unwrap_or(false)
-    {
-        format!("bin/{name}.exe")
-    } else {
-        format!("bin/{name}")
-    }
-}
-
-fn collect_files(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_files(root, &path, files);
-        } else if path.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .expect("runtime path is under root")
-                .to_string_lossy()
-                .replace('\\', "/");
-            files.push((relative, path));
-        }
-    }
 }

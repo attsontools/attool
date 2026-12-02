@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "pnpm build && pnpm build:runtime && pnpm build:psd-sidecar",
+    "beforeBuildCommand": "pnpm build && pnpm build:psd-sidecar",
     "frontendDist": "../dist"
   },
   "app": {
