@@ -24,10 +24,10 @@ describe('useLastTool', () => {
     expect(lastToolId.value).toBe('plugin:com.attson.aria2');
   });
 
-  it('maps the removed recording tool to the integrated image tool', () => {
-    const { storage } = fakeStorage({ 'attool.lastTool': 'recording' });
+  it.each(['image', 'recording'])('maps the retired %s tool to the external Image application', (id) => {
+    const { storage } = fakeStorage({ 'attool.lastTool': id });
     const { lastToolId } = useLastTool(storage);
-    expect(lastToolId.value).toBe('image');
+    expect(lastToolId.value).toBe('plugin:com.attson.image');
   });
 
   it('maps the removed codec tool to the external application', () => {

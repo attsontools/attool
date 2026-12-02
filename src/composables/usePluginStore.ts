@@ -19,6 +19,7 @@ const catalogToolGroups: Record<string, ToolGroup> = {
   'com.attson.aria2': 'download',
   'com.attson.video': 'download',
   'com.attson.text': 'edit',
+  'com.attson.image': 'edit',
   'com.attson.template': 'edit',
   'com.attson.http': 'network',
   'com.attson.codec': 'utility',
@@ -41,7 +42,8 @@ function catalogToolIcon(icon: string | undefined): ToolIconId {
     code: 'code',
     http: 'send',
     clipboard: 'clipboard',
-    video: 'video'
+    video: 'video',
+    image: 'image'
   };
   return icon ? icons[icon] ?? 'apps' : 'apps';
 }

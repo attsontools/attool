@@ -43,11 +43,9 @@ describe('bundled runtime manifest', () => {
   });
 
   it('does not tell users to install bundled engines', () => {
-    const ocrPane = readFileSync('src/components/image/OcrPane.vue', 'utf8');
     const ocrBackend = readFileSync('src-tauri/src/imaging/ocr.rs', 'utf8');
     const downloadBackend = readFileSync('src-tauri/src/lib.rs', 'utf8');
 
-    expect(ocrPane).not.toContain('brew install tesseract');
     expect(ocrBackend).not.toContain('apt install tesseract');
     expect(downloadBackend).not.toContain('brew install aria2');
   });

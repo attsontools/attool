@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { useLastTool } from './useLastTool';
+import { builtinTools } from '../builtinTools';
 import { catalogToolGroup, usePluginStore } from './usePluginStore';
 import type {
   CatalogSnapshot,
@@ -97,6 +99,52 @@ function fakeApi(): PluginApi {
 }
 
 describe('usePluginStore', () => {
+  it.each([
+    { installed: true, enabled: true, expected: 'plugin:com.attson.image' },
+    { installed: true, enabled: false, expected: null },
+    { installed: false, enabled: false, expected: null }
+  ])('restores historical Image navigation only when installed=$installed and enabled=$enabled', async ({ installed, enabled, expected }) => {
+    const api = fakeApi();
+    const image = { ...codec, appId: 'com.attson.image', name: 'Image', enabled };
+    vi.mocked(api.listInstalled).mockResolvedValue(installed ? [image] : []);
+    vi.mocked(api.listCatalog).mockResolvedValue({ ...catalog, apps: [{ ...catalog.apps[0]!, appId: image.appId, icon: 'image' }] });
+    const store = usePluginStore(api);
+    const { lastToolId } = useLastTool({ getItem: () => 'image', setItem: () => {} });
+
+    await store.load();
+
+    const tools = [...builtinTools, ...store.navigationTools.value];
+    const restored = tools.find((tool) => tool.id === lastToolId.value && tool.status === 'ready');
+    expect(restored?.id ?? null).toBe(expected);
+    if (expected) expect(restored).toMatchObject({ source: 'plugin', pluginAppId: 'com.attson.image', icon: 'image', group: 'edit' });
+    expect(api.installCatalogApp).not.toHaveBeenCalled();
+    expect(api.installPackage).not.toHaveBeenCalled();
+  });
+
+
+  it('shows Image in the edit group only while installed and enabled', async () => {
+    const image = { ...codec, appId: 'com.attson.image', name: 'AT.Image' };
+    const api = fakeApi();
+    vi.mocked(api.listInstalled).mockResolvedValue([image]);
+    vi.mocked(api.listCatalog).mockResolvedValue({
+      ...catalog,
+      apps: [{ ...catalog.apps[0], appId: image.appId, name: image.name, icon: 'image' }]
+    });
+    const store = usePluginStore(api);
+    await store.load();
+
+    expect(store.navigationTools.value).toEqual([expect.objectContaining({
+      id: 'plugin:com.attson.image', name: '图片工具', icon: 'image', group: 'edit'
+    })]);
+    await store.setEnabled(image.appId, false);
+    expect(store.navigationTools.value).toEqual([]);
+    await store.setEnabled(image.appId, true);
+    expect(store.navigationTools.value).toHaveLength(1);
+    await store.uninstall(image.appId, false);
+    expect(store.navigationTools.value).toEqual([]);
+    expect(api.installCatalogApp).not.toHaveBeenCalled();
+  });
+
   it('uses the localized Image name in navigation without an available Catalog', async () => {
     const image = { ...codec, appId: 'com.attson.image', name: 'AT.Image' };
     const api = fakeApi();

@@ -432,18 +432,6 @@ pub fn run() {
             app.manage(ecommerce_owner);
             app.manage(ecommerce_store);
             let shortcut_errors = ShortcutRegisterState::default();
-            if let Err(error) = imaging::capture::register_capture_shortcut(app.handle()) {
-                eprintln!("{error}");
-                if let Ok(mut slot) = shortcut_errors.capture.lock() {
-                    *slot = Some(error);
-                }
-            }
-            if let Err(error) = recording::register_recording_shortcut(app.handle()) {
-                eprintln!("{error}");
-                if let Ok(mut slot) = shortcut_errors.recording.lock() {
-                    *slot = Some(error);
-                }
-            }
             app.manage(shortcut_errors);
 
             let ai_dir = app

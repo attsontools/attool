@@ -6,11 +6,8 @@ import {
   darkTheme
 } from 'naive-ui';
 import { darkOverrides, lightOverrides } from './theme';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import TemplateTool from './components/ecommerce/TemplateTool.vue';
 import AppShell from './components/shell/AppShell.vue';
-import ShortcutErrorNotifier from './components/shell/ShortcutErrorNotifier.vue';
 import Dashboard from './components/shell/Dashboard.vue';
 import CommandPalette from './components/shell/CommandPalette.vue';
 import { useCommandPalette } from './composables/useCommandPalette';
@@ -26,15 +23,8 @@ import { useUpdaterPrefs } from './composables/useUpdaterPrefs';
 import type { Tool } from './types/tool';
 import { createAppActivationCoordinator } from './components/plugins/appActivation';
 import { createBuiltinDownloadActivator } from './components/plugins/builtinDownloadActivation';
-import {
-  publishRecordingResult,
-  requestCaptureMode,
-  requestImageTab,
-  type RecordingResult
-} from './components/image/imageBus';
 
 const DouyinTool = defineAsyncComponent(() => import('./components/douyin/DouyinTool.vue'));
-const ImageTool = defineAsyncComponent(() => import('./components/image/ImageTool.vue'));
 const NetworkTool = defineAsyncComponent(() => import('./components/network/NetworkTool.vue'));
 const AiChatTool = defineAsyncComponent(() => import('./components/ai/AiChatTool.vue'));
 const ApplicationManager = defineAsyncComponent(
@@ -45,7 +35,6 @@ const PluginAuxiliaryWindow = defineAsyncComponent(
   () => import('./components/plugins/PluginAuxiliaryWindow.vue')
 );
 
-const currentWindow = getCurrentWindow();
 const pluginAuxiliaryIdentity = (() => {
   const query = new URLSearchParams(window.location.search);
   const appId = query.get('pluginAppId');
@@ -53,10 +42,6 @@ const pluginAuxiliaryIdentity = (() => {
   return appId && windowId ? { appId, windowId } : null;
 })();
 const isPluginAuxiliaryWindow = pluginAuxiliaryIdentity !== null;
-const isCaptureOverlayWindow = currentWindow.label === 'capture-overlay';
-const isCapturePinWindow = currentWindow.label.startsWith('capture-pin-');
-const CaptureOverlay = defineAsyncComponent(() => import('./components/image/CaptureOverlay.vue'));
-const CapturePinWindow = defineAsyncComponent(() => import('./components/image/CapturePinWindow.vue'));
 
 const { collapsed: sidebarCollapsed, toggle: toggleSidebar } = useSidebarState();
 const { lastToolId, remember: rememberLastTool } = useLastTool();
@@ -108,34 +93,13 @@ const initialToolId = (() => {
 })();
 const selectedToolId = ref<string | null>(initialToolId);
 
-let unlistenCaptureFail: Promise<UnlistenFn> | undefined;
-let unlistenRecordingCompleted: Promise<UnlistenFn> | undefined;
-
 onMounted(() => {
-  if (
-    isPluginAuxiliaryWindow
-    || isCaptureOverlayWindow
-    || isCapturePinWindow
-  ) return;
+  if (isPluginAuxiliaryWindow) return;
 
   void pluginStore.load().then(() => {
     if (!selectedToolId.value && lastToolId.value?.startsWith('plugin:')) {
       selectTool(lastToolId.value);
     }
-  });
-
-  unlistenCaptureFail = listen<string>('capture-failed', (event) => {
-    // 用户按 Esc 取消不算错误，就直接静默；其它错误在控制台留个痕迹
-    const msg = event.payload;
-    if (!msg || msg.includes('取消')) return;
-    console.warn('[capture]', msg);
-  });
-
-  unlistenRecordingCompleted = listen<RecordingResult>('recording://completed', (event) => {
-    publishRecordingResult(event.payload);
-    selectTool('image');
-    requestImageTab('capture');
-    requestCaptureMode('recording');
   });
 
   window.addEventListener('keydown', handleHotkey);
@@ -159,8 +123,6 @@ function handleHotkey(event: KeyboardEvent) {
 }
 
 onUnmounted(() => {
-  unlistenCaptureFail?.then((dispose) => dispose()).catch(() => undefined);
-  unlistenRecordingCompleted?.then((dispose) => dispose()).catch(() => undefined);
   window.removeEventListener('keydown', handleHotkey);
 });
 
@@ -211,18 +173,13 @@ function handleSettingsCheck() {
 <template>
   <n-config-provider :theme="naiveTheme" :theme-overrides="naiveOverrides">
     <n-message-provider>
-      <ShortcutErrorNotifier
-        v-if="!isPluginAuxiliaryWindow && !isCaptureOverlayWindow && !isCapturePinWindow"
-      />
       <PluginAuxiliaryWindow
         v-if="pluginAuxiliaryIdentity"
         :app-id="pluginAuxiliaryIdentity.appId"
         :window-id="pluginAuxiliaryIdentity.windowId"
       />
-      <CaptureOverlay v-else-if="isCaptureOverlayWindow" />
-      <CapturePinWindow v-else-if="isCapturePinWindow" />
       <AppShell
-        v-else-if="!isCapturePinWindow"
+        v-else
         :tools="tools"
         :active-id="selectedToolId"
         :collapsed="sidebarCollapsed"
@@ -257,10 +214,6 @@ function handleSettingsCheck() {
 
         <template v-else-if="selectedTool.id === 'video-link'">
           <DouyinTool :activate-download="activateVideoDownload" />
-        </template>
-
-        <template v-else-if="selectedTool.id === 'image'">
-          <ImageTool />
         </template>
 
         <template v-else-if="selectedTool.id === 'network'">
