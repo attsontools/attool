@@ -1,0 +1,452 @@
+{
+  "schemaVersion": 1,
+  "verifiedAt": "2026-12-03T04:24:37.703926+00:00",
+  "version": "v0.8.65",
+  "releaseUrl": "https://github.com/attsontools/attool/releases/tag/v0.8.65",
+  "purpose": "Capture permission preflight, background readiness and public permission error delivery",
+  "workflow": {
+    "url": "https://github.com/attsontools/attool/actions/runs/47027937457",
+    "attempt": 2,
+    "conclusion": "success",
+    "sourceCommit": "b0388a50fefb37a0da52caac8e9d78484dd7fd34",
+    "jobs": [
+      {
+        "name": "macos-arm64",
+        "conclusion": "success"
+      },
+      {
+        "name": "macos-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "linux-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "linux-arm64",
+        "conclusion": "success"
+      },
+      {
+        "name": "windows-x64",
+        "conclusion": "success"
+      },
+      {
+        "name": "Publish release",
+        "conclusion": "success"
+      }
+    ]
+  },
+  "releaseIntegrity": {
+    "version": "v0.8.65",
+    "url": "https://github.com/attsontools/attool/releases/tag/v0.8.65",
+    "verifiedAt": "2026-12-03T03:53:08.716Z",
+    "publicRelease": true,
+    "updaterSignatureVerifiedWithInstalledHostKey": true,
+    "downloadedFileAudit": true,
+    "assets": [
+      {
+        "name": "AT.Tool_0.8.65_arm64.dmg",
+        "bytes": 9205813,
+        "sha256": "a4206d7832ecc3e594ffacda569b8f328e210264cc39b473b733a21453668166",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.dmg",
+        "bytes": 9841439,
+        "sha256": "53ace7c5eb05a940a418b677b132b2db0d9202b365b331ea6dfb4e81e8b986d6",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.exe",
+        "bytes": 5842747,
+        "sha256": "48e4962bb4b27b441aa39b26c3fe953478b6c20ce466be6c94cf1745b981d6a5",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.deb",
+        "bytes": 10609160,
+        "sha256": "0ae221016093a393c2222bb256732727986217505811b5bc24318a2eb3474ec8",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_arm64.deb",
+        "bytes": 10737310,
+        "sha256": "07466985f9ce79fa08d7f29a7db48306c05494df31bd4bf09ea6583388d37ec2",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_arm64.app.tar.gz",
+        "bytes": 9022265,
+        "sha256": "835fffd75a72f42eda3d1f683e3971d8595076be208a60f09fecd5ff82fabd7c",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.app.tar.gz",
+        "bytes": 9670434,
+        "sha256": "ce32b664d65fecfc2704e9658bc598c27852479c351d5fb062419edc836b431d",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.exe.zip",
+        "bytes": 7674318,
+        "sha256": "538fb90e1ceac3ecac726e282f4efa395fc4ae15c1b5677874d02b832ac9e77a",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_amd64.tar.gz",
+        "bytes": 10394714,
+        "sha256": "d192a6c33a6c9f3d755a60ffafcf7f605d78cd00b8d38fe468228a2652dd554d",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      },
+      {
+        "name": "AT.Tool_0.8.65_arm64.tar.gz",
+        "bytes": 10463780,
+        "sha256": "b08a78ddcb4a0a2cfe85b8a56669a5774cfbf2a5bb5b388494ab2edfed846812",
+        "verification": "Downloaded file and GitHub uploaded-asset digest against signed checksum"
+      }
+    ]
+  },
+  "archiveAudit": {
+    "version": "v0.8.65",
+    "allFiveArchivesAudited": true,
+    "archives": [
+      {
+        "archive": "AT.Tool_0.8.65_amd64.app.tar.gz",
+        "archiveSha256": "ce32b664d65fecfc2704e9658bc598c27852479c351d5fb062419edc836b431d",
+        "files": 9,
+        "hostBinary": "AT Tool.app/Contents/MacOS/attool",
+        "hostBinarySha256": "c27c29ff08049698d93d503ee2a4e35acb55694869b960b8ed7a74e8f5471710",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.65_amd64.exe.zip",
+        "archiveSha256": "538fb90e1ceac3ecac726e282f4efa395fc4ae15c1b5677874d02b832ac9e77a",
+        "files": 2,
+        "hostBinary": "AT Tool.exe",
+        "hostBinarySha256": "ba7b6cb319fe036fba60daa00b19da85c5d2d710197bf16ba81ade874f0a0480",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.65_amd64.tar.gz",
+        "archiveSha256": "d192a6c33a6c9f3d755a60ffafcf7f605d78cd00b8d38fe468228a2652dd554d",
+        "files": 2,
+        "hostBinary": "attool",
+        "hostBinarySha256": "430ac572ca8b7a188e1f3febcf1cf54a3cb691ddccdfedabf4bb5468efbbfa3a",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.65_arm64.app.tar.gz",
+        "archiveSha256": "835fffd75a72f42eda3d1f683e3971d8595076be208a60f09fecd5ff82fabd7c",
+        "files": 9,
+        "hostBinary": "AT Tool.app/Contents/MacOS/attool",
+        "hostBinarySha256": "8eb80969098435358c7b6d14b71aec38f77f5cce1e32e11d3bd40223954a11e3",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      },
+      {
+        "archive": "AT.Tool_0.8.65_arm64.tar.gz",
+        "archiveSha256": "b08a78ddcb4a0a2cfe85b8a56669a5774cfbf2a5bb5b388494ab2edfed846812",
+        "files": 2,
+        "hostBinary": "attool",
+        "hostBinarySha256": "13af878f9c4f024f1af55c465943633557519560ab787558384cc5fb3c21e267",
+        "legacySignatureCountChecked": 37,
+        "legacyRuntimePayloads": 0,
+        "genericImageGatewayPreserved": true,
+        "embeddedBridgeSignaturePresent": false,
+        "productionCatalogRootEmbedded": true,
+        "trustedUpdaterPublicKeyEmbedded": true
+      }
+    ],
+    "scope": "Downloaded release updater archive inventories and executable signatures; macOS bundle versions. Does not replace interactive capture/recording or installer acceptance."
+  },
+  "companionImage": {
+    "version": "0.1.0-alpha.4",
+    "workflow": {
+      "url": "https://github.com/attsontools/atimage/actions/runs/47029189916",
+      "attempt": 2,
+      "conclusion": "success",
+      "sourceCommit": "7a2cd9fb13ca5b897de2679556baa16853de23ba",
+      "jobs": [
+        {
+          "name": "test",
+          "conclusion": "success"
+        },
+        {
+          "name": "build (ubuntu-24.04-arm, aarch64-unknown-linux-gnu, arm64-linux, linux, aarch64, deb)",
+          "conclusion": "success"
+        },
+        {
+          "name": "build (macos-15, aarch64-apple-darwin, arm64-osx, macos, aarch64, dmg)",
+          "conclusion": "success"
+        },
+        {
+          "name": "build (windows-latest, x86_64-pc-windows-msvc, x64-windows-static, windows, x86_64, nsis, .exe)",
+          "conclusion": "success"
+        },
+        {
+          "name": "build (ubuntu-24.04, x86_64-unknown-linux-gnu, x64-linux, linux, x86_64, deb)",
+          "conclusion": "success"
+        },
+        {
+          "name": "build (macos-15-intel, x86_64-apple-darwin, x64-osx, macos, x86_64, dmg)",
+          "conclusion": "success"
+        },
+        {
+          "name": "release",
+          "conclusion": "success"
+        }
+      ]
+    },
+    "releaseIntegrity": {
+      "verifiedAt": "2026-12-03T04:19:03.096Z",
+      "version": "0.1.0-alpha.4",
+      "publishedAt": "2026-12-03T04:17:49Z",
+      "url": "https://github.com/attsontools/atimage/releases/tag/v0.1.0-alpha.4",
+      "assetCount": 10,
+      "verifiedProductionPackages": 5,
+      "publisherKeyId": "attson-image-2026-01",
+      "files": [
+        {
+          "name": "AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg",
+          "bytes": 23843390,
+          "digest": "sha256:89d93cf2b7ddc191a83a288d3f53c105dfc1c1b21d7469b5062ce5d5dd8b454b",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_linux_aarch64.deb",
+          "bytes": 27689736,
+          "digest": "sha256:bef04916f8fdd044f47ecc5af569ebc15ae19ef9b6a749427163420b1c90230e",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_aarch64.deb"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg",
+          "bytes": 23598980,
+          "digest": "sha256:ccc15b78e353e5064b3193e7d6d7e4f88c69d81db226fb6a0d88eaa474bef5df",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_linux_x86_64.deb",
+          "bytes": 27858056,
+          "digest": "sha256:61915970521e862cb23572d11b2ff4d1c4a27758168245602d21a780ac578bf0",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_x86_64.deb"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg",
+          "bytes": 17371283,
+          "digest": "sha256:5446043e7bab50ea13e1634e86df5df0729d8320cc9ae41294133218bc654577",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_macos_aarch64.dmg",
+          "bytes": 20845612,
+          "digest": "sha256:85fbe1354b2d9d7822e3f43a3fabfc0f1960905115d4db7a1c0a867bd6bc579c",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_aarch64.dmg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg",
+          "bytes": 17561531,
+          "digest": "sha256:fb734481840a850745e7dfaf1d093a6dc580b59b1e8bf3be8aa8bbfc64f9c4b4",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_macos_x86_64.dmg",
+          "bytes": 21291794,
+          "digest": "sha256:1b16dc05a9836d78f1acdde3fa86a28951e4532e91b815366f41f587242cfb71",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_x86_64.dmg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg",
+          "bytes": 13773641,
+          "digest": "sha256:5bcf28a046511022dab64956f1f85b95b123791c47938e204772f6e9e04b6ad9",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg"
+        },
+        {
+          "name": "AT.Image_0.1.0-alpha.4_windows_x86_64.exe",
+          "bytes": 13495022,
+          "digest": "sha256:54b8bcbd405b9eb8b871a8c38290b3c8ed7401077e206de5dd72f2dabfb67bc7",
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_windows_x86_64.exe"
+        }
+      ]
+    },
+    "hostPackageInspection": {
+      "verifiedAt": "2026-12-03T04:20:18.391Z",
+      "version": "0.1.0-alpha.4",
+      "rootSequence": 15,
+      "previousCatalogSequence": 40,
+      "publisherKeyId": "attson-image-2026-01",
+      "packages": [
+        {
+          "fileName": "AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg",
+          "os": "linux",
+          "arch": "aarch64",
+          "sha256": "89d93cf2b7ddc191a83a288d3f53c105dfc1c1b21d7469b5062ce5d5dd8b454b",
+          "bytes": 23843390
+        },
+        {
+          "fileName": "AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg",
+          "os": "linux",
+          "arch": "x86_64",
+          "sha256": "ccc15b78e353e5064b3193e7d6d7e4f88c69d81db226fb6a0d88eaa474bef5df",
+          "bytes": 23598980
+        },
+        {
+          "fileName": "AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg",
+          "os": "macos",
+          "arch": "aarch64",
+          "sha256": "5446043e7bab50ea13e1634e86df5df0729d8320cc9ae41294133218bc654577",
+          "bytes": 17371283
+        },
+        {
+          "fileName": "AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg",
+          "os": "macos",
+          "arch": "x86_64",
+          "sha256": "fb734481840a850745e7dfaf1d093a6dc580b59b1e8bf3be8aa8bbfc64f9c4b4",
+          "bytes": 17561531
+        },
+        {
+          "fileName": "AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg",
+          "os": "windows",
+          "arch": "x86_64",
+          "sha256": "5bcf28a046511022dab64956f1f85b95b123791c47938e204772f6e9e04b6ad9",
+          "bytes": 13773641
+        }
+      ]
+    },
+    "packagedFixAudit": [
+      {
+        "package": "AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg",
+        "permissionCodeInService": true,
+        "permissionCodeInUi": true
+      },
+      {
+        "package": "AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg",
+        "permissionCodeInService": true,
+        "permissionCodeInUi": true
+      },
+      {
+        "package": "AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg",
+        "permissionCodeInService": true,
+        "permissionCodeInUi": true
+      },
+      {
+        "package": "AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg",
+        "permissionCodeInService": true,
+        "permissionCodeInUi": true
+      },
+      {
+        "package": "AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg",
+        "permissionCodeInService": true,
+        "permissionCodeInUi": true
+      }
+    ],
+    "catalogReview": {
+      "verifiedAt": "2026-12-03T04:20:42.029Z",
+      "pr": "https://github.com/attsontools/attool/pull/141",
+      "headCommit": "fb60635619c401563b20d255f661dc8d023b44c9",
+      "rootSequence": 15,
+      "previousCatalogSequence": 40,
+      "catalogSequence": 41,
+      "applicationCount": 13,
+      "unrelatedApplicationsUnchanged": true,
+      "rootUnchanged": true,
+      "version": "0.1.0-alpha.4",
+      "artifacts": [
+        {
+          "arch": "aarch64",
+          "fileName": "AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg",
+          "os": "linux",
+          "sha256": "89d93cf2b7ddc191a83a288d3f53c105dfc1c1b21d7469b5062ce5d5dd8b454b",
+          "size": 23843390,
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_aarch64.atpkg"
+        },
+        {
+          "arch": "x86_64",
+          "fileName": "AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg",
+          "os": "linux",
+          "sha256": "ccc15b78e353e5064b3193e7d6d7e4f88c69d81db226fb6a0d88eaa474bef5df",
+          "size": 23598980,
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_linux_x86_64.atpkg"
+        },
+        {
+          "arch": "aarch64",
+          "fileName": "AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg",
+          "os": "macos",
+          "sha256": "5446043e7bab50ea13e1634e86df5df0729d8320cc9ae41294133218bc654577",
+          "size": 17371283,
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_aarch64.atpkg"
+        },
+        {
+          "arch": "x86_64",
+          "fileName": "AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg",
+          "os": "macos",
+          "sha256": "fb734481840a850745e7dfaf1d093a6dc580b59b1e8bf3be8aa8bbfc64f9c4b4",
+          "size": 17561531,
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_macos_x86_64.atpkg"
+        },
+        {
+          "arch": "x86_64",
+          "fileName": "AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg",
+          "os": "windows",
+          "sha256": "5bcf28a046511022dab64956f1f85b95b123791c47938e204772f6e9e04b6ad9",
+          "size": 13773641,
+          "url": "https://github.com/attsontools/atimage/releases/download/v0.1.0-alpha.4/AT.Image_0.1.0-alpha.4_windows_x86_64.atpkg"
+        }
+      ]
+    },
+    "servedCatalog": {
+      "verifiedAt": "2026-12-03T04:23:09.325Z",
+      "source": "https://raw.githubusercontent.com/attsontools/attool/main/catalog/v1",
+      "transport": "https://gh-proxy.com/https://raw.githubusercontent.com/attsontools/attool/main/catalog/v1",
+      "rootSequence": 15,
+      "catalogSequence": 41,
+      "version": "0.1.0-alpha.4",
+      "verifiedTargetUrls": 5,
+      "rootCatalogPublisherChainVerified": true,
+      "exactClientUrlsVerified": true,
+      "packageUrlRangesMatchIndependentlyVerifiedBytes": true
+    }
+  },
+  "validation": {
+    "imageFrontendPassed": 193,
+    "imageRustPassedOnMacOS": 111,
+    "hostFrontendPassed": 329,
+    "hostFrontendSkipped": 3,
+    "hostRustPassed": 246,
+    "hostRustIgnored": 12,
+    "supervisorRecoveryTestRepetitionsPassed": 20
+  },
+  "retries": [
+    {
+      "workflow": "Host",
+      "reason": "GitHub could not acquire the macOS ARM hosted runner due to capacity constraints",
+      "action": "Reran only the macOS ARM job and dependent release job, retaining four successful platform artifacts"
+    },
+    {
+      "workflow": "Image",
+      "reason": "Existing service recovery test exceeded its 250ms deadline on the first release test run",
+      "action": "Inspected failure, repeated the targeted test 20 times locally successfully, and reran the complete failed test job without removing checks"
+    }
+  ],
+  "limitations": [
+    "Actual macOS screen-recording permission dialog has not been interactively retested; package verification does not establish live capture and recording behavior on every platform."
+  ]
+}
