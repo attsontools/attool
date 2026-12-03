@@ -47,6 +47,7 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 
 ### 隔离运行时与 Host API
 
+- 图片资源授权按资源 ID 记录撤销版本；释放上一张截图只撤销该资源及其未完成的授权，不影响新背景图的并发加载。停用、卸载或服务更换时仍整体撤销该应用的资源授权。
 - Host 为每个插件窗口和安装探针绑定一个随机 `127.0.0.1` 端口，创建带 session ID 与 launch token 的独立资源 origin。loopback server 只接受匹配 Host、origin、令牌或 HttpOnly session cookie 的 `GET` / `HEAD`，只读取签名清单声明且 SHA-256 匹配的文件，并返回严格 CSP、`nosniff`、`no-store`、same-origin CORP 与 no-referrer；关闭、失败或重载时撤销 session 并停止监听。
 - Host 校验 manifest entry 为 UTF-8 HTML 后，在所有不可信标记之前注入 CSP、带尾斜杠的签名资源 `<base>` 和仅报告启动阶段资源/模块错误的 nonce bootstrap。iframe 使用 `sandbox="allow-scripts allow-same-origin"`，但其随机 loopback origin 与父 WebView、其他插件窗口及 Tauri origin 分离；插件不能访问父 DOM、Vue 状态或 Tauri commands。历史 `attool-plugin:` 自定义协议保留为不可执行的签名资源兼容入口，不再承载活动插件文档。
 - iframe 与平台通过 `MessageChannel` 上的 JSON-RPC 2.0 通信，连接消息固定发送到当前资源 session 的精确 origin，并同时校验 frame source、launch token 和加载 revision。纯前端插件继续使用 Host API 1.x；原生 service 插件使用 Host API 2.x，隔离安装探针使用相同 loopback session，并按 operation 的 `nativeService` 选择相同 API 版本。握手返回 session ID、correlation ID、应用元数据、主题和已批准能力；请求校验 `appId`、API 版本、消息大小、超时和权限。HTTP 业务帧上限为 8 MiB，请求超时覆盖最长 300 秒网络请求并保留 5 秒传输余量。
