@@ -376,6 +376,7 @@ pub(super) fn known_error(code: &str) -> bool {
         "IMAGE_CAPTURE_FORMAT_UNSUPPORTED",
         "IMAGE_CAPTURE_MODE_UNAVAILABLE",
         "IMAGE_CAPTURE_NOT_IMPLEMENTED",
+        "IMAGE_CAPTURE_PERMISSION_REQUIRED",
         "IMAGE_CLIPBOARD_FAILED",
         "IMAGE_DATA_DIRECTORY_UNAVAILABLE",
         "IMAGE_DIMENSIONS_INVALID",
@@ -572,6 +573,16 @@ mod tests {
             assert!(public_event(event).is_none());
         }
         assert_eq!(public_event(json!({"type":"image.capture.failed","code":"IMAGE_CAPTURE_FAILED","message":"Cannot read /Users/private"})).unwrap()["message"],"Image service operation failed");
+    }
+
+    #[test]
+    fn capture_permission_event_preserves_only_the_public_code() {
+        let event = public_event(json!({
+            "type":"image.capture.failed", "code":"IMAGE_CAPTURE_PERMISSION_REQUIRED",
+            "message":"Cannot access /Users/private"
+        })).expect("permission errors must reach the app");
+        assert_eq!(event["code"], "IMAGE_CAPTURE_PERMISSION_REQUIRED");
+        assert_eq!(event["message"], "Image service operation failed");
     }
 
     #[test]

@@ -5717,6 +5717,16 @@ mod tests {
         assert!(!error.message.contains("private"));
     }
 
+    #[test]
+    fn capture_permission_error_preserves_code_without_private_details() {
+        let error = super::public_service_error(
+            "com.attson.image",
+            NativeServiceError::new("IMAGE_CAPTURE_PERMISSION_REQUIRED", "Cannot access /Users/private"),
+        );
+        assert_eq!(error.code, "IMAGE_CAPTURE_PERMISSION_REQUIRED");
+        assert_eq!(error.message, "Native service request failed");
+    }
+
     #[tokio::test]
     async fn image_selections_are_private_grants_and_public_batch_tokens_are_restored() {
         for method in ["image.compress", "image.exif.strip"] {
