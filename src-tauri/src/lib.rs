@@ -3,74 +3,14 @@ mod capture_command;
 #[cfg(target_os = "linux")]
 mod gpu_linux;
 mod plugin;
+mod service_takeover;
 mod updater;
 
-use std::{fs, path::Path};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{AppHandle, Manager, WindowEvent};
-
-fn ensure_aria2_takeover_capability(app_data_dir: &Path) -> Result<(), String> {
-    if !app_data_dir.join("aria2-tasks.sqlite3").is_file() {
-        return Ok(());
-    }
-    let service_data_dir = app_data_dir.join("aria2");
-    fs::create_dir_all(&service_data_dir)
-        .map_err(|error| format!("创建 Aria2 服务数据目录失败：{error}"))?;
-    let capability = service_data_dir.join("takeover-capability-v1");
-    if fs::read(&capability).ok().as_deref() == Some(b"1\n") {
-        return Ok(());
-    }
-    fs::write(capability, b"1\n").map_err(|error| format!("写入 Aria2 接管能力标记失败：{error}"))
-}
-
-#[cfg(test)]
-mod aria2_takeover_capability_tests {
-    use super::ensure_aria2_takeover_capability;
-
-    #[test]
-    fn does_not_create_aria2_data_without_a_legacy_database() {
-        let directory = tempfile::tempdir().unwrap();
-
-        ensure_aria2_takeover_capability(directory.path()).unwrap();
-
-        assert!(!directory.path().join("aria2").exists());
-    }
-
-    #[test]
-    fn writes_an_idempotent_capability_without_modifying_the_legacy_database() {
-        let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("aria2-tasks.sqlite3");
-        let original = b"legacy-download-history";
-        std::fs::write(&database, original).unwrap();
-        let before = std::fs::metadata(&database).unwrap();
-
-        ensure_aria2_takeover_capability(directory.path()).unwrap();
-        ensure_aria2_takeover_capability(directory.path()).unwrap();
-
-        assert_eq!(std::fs::read(&database).unwrap(), original);
-        let after = std::fs::metadata(&database).unwrap();
-        assert_eq!(after.len(), before.len());
-        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
-        assert_eq!(
-            std::fs::read(directory.path().join("aria2/takeover-capability-v1")).unwrap(),
-            b"1\n"
-        );
-    }
-
-    #[test]
-    fn rejects_startup_when_the_capability_directory_cannot_be_created() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("aria2-tasks.sqlite3"), b"legacy").unwrap();
-        std::fs::write(directory.path().join("aria2"), b"not-a-directory").unwrap();
-
-        let error = ensure_aria2_takeover_capability(directory.path()).unwrap_err();
-
-        assert!(error.starts_with("创建 Aria2 服务数据目录失败："));
-    }
-}
 
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
@@ -209,7 +149,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
-            ensure_aria2_takeover_capability(&app_data_dir)
+            service_takeover::ensure_legacy_service_capabilities(&app_data_dir)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             let updater_stage_dir = app
                 .path()
