@@ -60,7 +60,7 @@ describe('final platform-only shell', () => {
       .toEqual(['app-management']);
     const lib = readFileSync('src-tauri/src/lib.rs', 'utf8');
     expect([...lib.matchAll(/^mod (\w+);/gm)].map((match) => match[1]).sort())
-      .toEqual(['capture_command', 'gpu_linux', 'plugin', 'updater']);
+      .toEqual(['capture_command', 'gpu_linux', 'plugin', 'service_takeover', 'updater']);
     const commands = lib.match(/tauri::generate_handler!\[([\s\S]*?)\]/)?.[1].split(',').map((value) => value.trim()).filter(Boolean);
     expect(commands?.length).toBeGreaterThan(0);
     for (const command of commands ?? []) {

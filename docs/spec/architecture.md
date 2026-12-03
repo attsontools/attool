@@ -31,7 +31,7 @@ flowchart TB
 | updater 缓存 | 文件（`app_cache_dir/updater/`） | 已下载但未 apply 的 archive stage |
 | 临时 | Tauri runtime State | Updater 状态机 `UpdaterState`、插件 registry/runtime 与 Native Service supervisor |
 
-HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`、`${app_data_dir}/clipboard/clipboard_history.sqlite3`、`${app_data_dir}/aria2/aria2-tasks.sqlite3`，但不属于宿主 rusqlite 状态。对应 Native/Data Service 独占数据库、迁移和领域状态；平台只把原数据目录交给已验签 service。停用或卸载插件默认保留数据，平台启动不打开、改写或删除这些数据库。Aria2 旧根库只作为 service 的迁移源，宿主仅在其存在时写 capability marker。
+HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`、`${app_data_dir}/clipboard/clipboard_history.sqlite3`、`${app_data_dir}/aria2/aria2-tasks.sqlite3`，但不属于宿主 rusqlite 状态。对应 Native/Data Service 独占数据库、迁移和领域状态；平台只把原数据目录交给已验签 service。停用或卸载插件默认保留数据，平台启动不打开、改写或删除这些数据库。宿主通过 `service_takeover` 在插件服务启动前补齐兼容能力标记：Aria2 旧根库存在时写 `aria2/takeover-capability-v1`，剪贴板旧库存在时写 `clipboard/clipboard-takeover-capability-v1`；已有正确标记不重复改写。此步骤只检查数据库文件是否存在，不创建空库、不修改 service 的接管状态，数据验证和单一 owner 保护仍由独立服务负责。
 
 ## 可插拔应用
 
