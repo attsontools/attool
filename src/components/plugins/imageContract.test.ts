@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { imagePermission, validImageParams } from './imageContract';
+import { imagePermission, validImageParams, publicImageEvent, IMAGE_ERROR_CODES } from './imageContract';
 
 const process: [string, Record<string, unknown>][] = [
   ['image.compress', { inputTokens: ['input'], outputToken: 'out', quality: 80 }],
@@ -42,4 +42,12 @@ it('fails closed for methods outside the 34-method contract', () => {
     expect(imagePermission(method)).toBeNull();
     expect(validImageParams(method, {})).toBe(false);
   }
+});
+
+it('preserves the capture permission code while stripping private native error text', () => {
+  expect(IMAGE_ERROR_CODES.has('IMAGE_CAPTURE_PERMISSION_REQUIRED')).toBe(true);
+  expect(publicImageEvent({ type: 'image.capture.failed', code: 'IMAGE_CAPTURE_PERMISSION_REQUIRED', message: 'Cannot access /Users/private' })).toEqual({
+    type: 'image.capture.failed', code: 'IMAGE_CAPTURE_PERMISSION_REQUIRED', message: 'Image service operation failed'
+  });
+  expect(publicImageEvent({ type: 'image.capture.failed', code: 'IMAGE_PRIVATE_PERMISSION', message: 'private' })).toBeNull();
 });
