@@ -26,6 +26,9 @@ use uuid::Uuid;
 
 use super::install::{InstalledPlugin, PluginStore};
 
+#[path = "native_lifecycle.rs"]
+mod lifecycle;
+
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(all(test, unix))]
@@ -141,6 +144,7 @@ pub struct NativeServiceRuntime {
     invalidated_generations: Arc<Mutex<HashMap<String, u64>>>,
     external_processes: Arc<dyn ExternalServiceProcessControl>,
     image_selections: Arc<Mutex<super::image_selection::ImageSelections>>,
+    lifecycle: Arc<lifecycle::HostLifecycle>,
 }
 
 struct ConnectedService {
@@ -203,10 +207,12 @@ impl NativeServiceRuntime {
             image_selections: Arc::new(Mutex::new(
                 super::image_selection::ImageSelections::default(),
             )),
+            lifecycle: Arc::new(lifecycle::HostLifecycle::default()),
         }
     }
 
     pub async fn connect(&self, app_id: &str) -> Result<(), NativeServiceError> {
+        self.ensure_host_open()?;
         self.set_recovery_suppressed(app_id, false);
         self.connect_observed(app_id, true).await
     }
@@ -268,7 +274,9 @@ impl NativeServiceRuntime {
             )
         };
         let _connect_guard = connect_lock.lock().await;
+        self.ensure_host_open()?;
         let plugin = self.installed_plugin(app_id)?;
+        self.retry_startup_cleanup(&plugin).await?;
         let service = plugin.native_service.as_ref().ok_or_else(|| {
             NativeServiceError::new(
                 "NATIVE_SERVICE_NOT_DECLARED",
@@ -414,15 +422,23 @@ impl NativeServiceRuntime {
     }
 
     pub async fn start_background_services(&self) -> Vec<(String, Result<(), NativeServiceError>)> {
+        let startup = self.prepare_host_session().await;
         let app_ids = match self.background_app_ids() {
             Ok(app_ids) => app_ids,
             Err(error) => return vec![(String::new(), Err(error))],
         };
-        join_all(app_ids.into_iter().map(|app_id| async move {
-            let result = self.connect(&app_id).await;
-            (app_id, result)
-        }))
-        .await
+        let mut results: Vec<_> = startup
+            .into_iter()
+            .filter(|(app_id, result)| result.is_err() && !app_ids.contains(app_id))
+            .collect();
+        results.extend(
+            join_all(app_ids.into_iter().map(|app_id| async move {
+                let result = self.connect(&app_id).await;
+                (app_id, result)
+            }))
+            .await,
+        );
+        results
     }
 
     pub async fn disconnect(&self, app_id: &str) -> Result<(), NativeServiceError> {
@@ -679,6 +695,9 @@ impl NativeServiceRuntime {
     }
 
     fn recovery_allowed(&self, app_id: &str) -> bool {
+        if self.ensure_host_open().is_err() {
+            return false;
+        }
         if self
             .recovery
             .lock()
@@ -869,6 +888,9 @@ impl NativeServiceRuntime {
     }
 
     fn generation_is_current(&self, app_id: &str, generation: u64) -> bool {
+        if self.ensure_host_open().is_err() {
+            return false;
+        }
         self.invalidated_generations
             .lock()
             .ok()
@@ -1158,6 +1180,7 @@ impl NativeServiceRuntime {
         method: &str,
         params: Value,
     ) -> Result<Value, NativeServiceError> {
+        self.ensure_host_open()?;
         if app_id == "com.attson.image" || method.starts_with("image.") {
             return Err(NativeServiceError::new(
                 "HOST_PERMISSION_DENIED",
@@ -2835,6 +2858,8 @@ mod tests {
         ServiceReply, ServiceSupervisor, DEFAULT_REQUEST_TIMEOUT,
     };
     use crate::plugin::{install::PluginStore, package::HostEnvironment};
+
+    include!("native_lifecycle_tests.rs");
 
     struct NoopEventSink;
 

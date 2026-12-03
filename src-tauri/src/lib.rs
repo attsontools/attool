@@ -238,6 +238,13 @@ pub fn run() {
                     .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?,
                 app.handle().clone(),
             );
+            for (app_id, result) in
+                tauri::async_runtime::block_on(plugin_native_service_runtime.prepare_host_session())
+            {
+                if app_id.is_empty() {
+                    result.map_err(std::io::Error::other)?;
+                }
+            }
             let background_runtime = plugin_native_service_runtime.clone();
             app.manage(plugin_native_service_runtime);
             tauri::async_runtime::spawn(async move {
@@ -248,7 +255,7 @@ pub fn run() {
                             .and_then(|status| status.correlation_id)
                             .unwrap_or_default();
                         eprintln!(
-                            "background native service {app_id} failed [{}] correlation_id={}: {}",
+                            "native service {app_id} startup failed [{}] correlation_id={}: {}",
                             error.code, correlation_id, error.message
                         );
                     }
@@ -345,8 +352,33 @@ pub fn run() {
                         if runtime.shutdown.begin() {
                             let runtime = runtime.inner().clone();
                             let app = app.clone();
-                            tauri::async_runtime::spawn_blocking(move || {
-                                runtime.close_all(&app);
+                            let services = app
+                                .try_state::<plugin::http_service::NativeServiceRuntime>()
+                                .map(|state| state.inner().clone());
+                            if let Some(services) = &services {
+                                services.begin_shutdown();
+                            }
+                            tauri::async_runtime::spawn(async move {
+                                let windows = runtime.clone();
+                                let window_app = app.clone();
+                                if let Err(error) =
+                                    tauri::async_runtime::spawn_blocking(move || {
+                                        windows.close_all(&window_app);
+                                    })
+                                    .await
+                                {
+                                    eprintln!("cannot close auxiliary windows: {error}");
+                                }
+                                if let Some(services) = services {
+                                    for (app_id, result) in services.shutdown().await {
+                                        if let Err(error) = result {
+                                            eprintln!(
+                                                "cannot stop native service {app_id}: {error}"
+                                            );
+                                        }
+                                    }
+                                }
+                                runtime.shutdown.complete();
                                 app.exit(code.unwrap_or(0));
                             });
                         }

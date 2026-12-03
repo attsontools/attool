@@ -824,7 +824,6 @@ impl AuxiliaryWindowRuntime {
         for app_id in apps {
             let _ = self.close_app_locked(app, &app_id);
         }
-        self.shutdown.complete();
     }
 
     pub fn latest_activation(
