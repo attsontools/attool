@@ -71,6 +71,8 @@ struct SessionControl {
     scope: Option<(String, String)>,
     resources: ResourceMap,
     resource_revision: u64,
+    resources_revoked_at: u64,
+    resources_released_at: HashMap<String, u64>,
 }
 
 #[derive(Clone, Default)]
@@ -133,6 +135,8 @@ impl FrameSessionRuntime {
                 scope,
                 resources,
                 resource_revision: 0,
+                resources_revoked_at: 0,
+                resources_released_at: HashMap::new(),
             },
         );
         Ok(FrameSessionDescriptor {
@@ -169,7 +173,15 @@ impl FrameSessionRuntime {
                     .is_some_and(|(id, v)| id == app_id && v == version)
             })
             .ok_or_else(invalid_resource)?;
-        if session.resource_revision != revision
+        // Releasing an old background must not invalidate another resource's pending resolve.
+        if revision > session.resource_revision
+            || revision < session.resources_revoked_at
+            || revision
+                < session
+                    .resources_released_at
+                    .get(&resource.descriptor.resource_id)
+                    .copied()
+                    .unwrap_or(0)
             || !(resource.valid)()
             || now_ms() > resource.descriptor.expires_at_ms
         {
@@ -221,6 +233,9 @@ impl FrameSessionRuntime {
                 .filter(|session| session.scope.as_ref().is_some_and(|(id, _)| id == app_id))
             {
                 session.resource_revision = session.resource_revision.saturating_add(1);
+                session
+                    .resources_released_at
+                    .insert(resource_id.to_string(), session.resource_revision);
                 release_resources(&session.resources, resource_id);
             }
         }
@@ -243,6 +258,9 @@ impl FrameSessionRuntime {
             })
             .ok_or_else(invalid_resource)?;
         session.resource_revision = session.resource_revision.saturating_add(1);
+        session
+            .resources_released_at
+            .insert(resource_id.to_string(), session.resource_revision);
         release_resources(&session.resources, resource_id);
         Ok(())
     }
@@ -253,6 +271,8 @@ impl FrameSessionRuntime {
                 .filter(|s| s.scope.as_ref().is_some_and(|(id, _)| id == app_id))
             {
                 session.resource_revision = session.resource_revision.saturating_add(1);
+                session.resources_revoked_at = session.resource_revision;
+                session.resources_released_at.clear();
                 clear_resources(&session.resources);
             }
         }
@@ -1170,6 +1190,89 @@ mod tests {
         .unwrap();
         descriptor.verify(root, "video-1", 0, valid).unwrap()
     }
+    fn pending_resource_survives_unrelated_release(service_event: bool) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let revision = runtime
+            .resource_revision(&session.session_id, "com.attson.image")
+            .unwrap();
+        let pending = verified_video(root.path(), Arc::new(|| true));
+        if service_event {
+            runtime.release_app_resource("com.attson.image", "previous-capture");
+        } else {
+            runtime
+                .release_resource(
+                    &session.session_id,
+                    "com.attson.image",
+                    "1.0.0",
+                    "previous-capture",
+                )
+                .unwrap();
+        }
+        let registered = runtime.register_resource(
+            &session.session_id,
+            "com.attson.image",
+            "1.0.0",
+            pending,
+            revision,
+        );
+        assert!(
+            registered.is_ok(),
+            "releasing the previous capture rejected the new background"
+        );
+        let resource = registered.unwrap();
+        let bytes = request(&resource.url, "GET", &route(&resource.url), &[]);
+        let response = response_text(&bytes);
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(response.ends_with("0123456789"));
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn previous_capture_service_release_preserves_pending_background() {
+        pending_resource_survives_unrelated_release(true);
+    }
+
+    #[test]
+    fn previous_capture_frame_release_preserves_pending_background() {
+        pending_resource_survives_unrelated_release(false);
+    }
+
+    #[test]
+    fn service_release_and_app_revocation_block_pending_registration() {
+        for revoke_all in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+            let runtime = FrameSessionRuntime::default();
+            let session = runtime
+                .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+                .unwrap();
+            let revision = runtime
+                .resource_revision(&session.session_id, "com.attson.image")
+                .unwrap();
+            let pending = verified_video(root.path(), Arc::new(|| true));
+            if revoke_all {
+                runtime.revoke_app_resources("com.attson.image");
+            } else {
+                runtime.release_app_resource("com.attson.image", "video-1");
+            }
+            assert!(runtime
+                .register_resource(
+                    &session.session_id,
+                    "com.attson.image",
+                    "1.0.0",
+                    pending,
+                    revision,
+                )
+                .is_err());
+            runtime.revoke(&session.session_id);
+        }
+    }
+
     #[test]
     fn release_invalidates_pending_registration_recovers_capacity_and_obeys_service_scope() {
         let root = tempfile::tempdir().unwrap();
