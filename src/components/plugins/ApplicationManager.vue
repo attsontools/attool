@@ -439,6 +439,7 @@ async function handleBatchProbeFailed() {
 
 const batchSettlementOptions = {
   complete: (operationId: string) => props.store.completeCatalogInstall(operationId),
+  getOperation: (operationId: string) => props.store.getOperation(operationId),
   cleanup: async (operationId: string): Promise<CatalogBatchError> => {
     const failed = await props.store.failCatalogInstall(operationId);
     if (!['error', 'rolled-back', 'complete'].includes(failed.stage)) {

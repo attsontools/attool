@@ -315,6 +315,12 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     }
   }
 
+  async function getOperation(operationId: string) {
+    const next = await api.getOperation(operationId);
+    applyOperation(next);
+    return next;
+  }
+
   async function setEnabled(appId: string, enabled: boolean) {
     busyAppIds.value = new Set(busyAppIds.value).add(appId);
     error.value = null;
@@ -375,6 +381,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     updateCatalog,
     completeCatalogInstall,
     failCatalogInstall,
+    getOperation,
     replaceInstalled,
     refreshCatalog,
     setEnabled,

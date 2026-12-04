@@ -594,6 +594,40 @@ describe('usePluginStore', () => {
     ]);
   });
 
+  it('reconciles active state with the exact backend operation after an activation failure without a delivered event', async () => {
+    const api = fakeApi();
+    const pending: PluginOperationSnapshot = {
+      operationId: 'operation-1', correlationId: 'correlation-1',
+      appId: codec.appId, name: codec.name, version: codec.version,
+      publisherId: codec.publisherId, publisherName: codec.publisherName,
+      publisherKeyId: codec.publisherKeyId, entry: codec.entry, windows: {},
+      permissions: codec.permissions, nativeService: null, stage: 'health-check',
+      steps: ['download', 'verify', 'staging', 'health-check'],
+      downloadedBytes: 4096, totalBytes: 4096, errorCode: null, message: null,
+      finalAvailableVersion: null
+    };
+    const failure = { code: 'PLUGIN_ACTIVATION_FAILED', message: 'activation failed', correlationId: pending.correlationId };
+    const terminal: PluginOperationSnapshot = {
+      ...pending, stage: 'error', steps: [...pending.steps, 'activate', 'error'],
+      errorCode: failure.code, message: failure.message
+    };
+    vi.mocked(api.installCatalogApp).mockResolvedValue(pending);
+    vi.mocked(api.completeCatalogInstall).mockRejectedValue(failure);
+    vi.mocked(api.getOperation).mockImplementation(async (operationId) => {
+      if (operationId !== pending.operationId) throw new Error('Wrong operation requested');
+      return terminal;
+    });
+    const store = usePluginStore(api);
+    await store.installCatalog(codec.appId, codec.permissions);
+    await expect(store.completeCatalogInstall(pending.operationId)).rejects.toEqual(failure);
+    expect(store.operationIsActive(codec.appId)).toBe(true);
+
+    expect(await store.getOperation(pending.operationId)).toEqual(terminal);
+    expect(store.operationForApp(codec.appId)).toEqual(terminal);
+    expect(store.operationIsActive(codec.appId)).toBe(false);
+    expect(store.error.value).toEqual(failure);
+  });
+
   it('starts an upgrade with no added permissions without replacing the current version', async () => {
     const api = fakeApi();
     const pending: PluginOperationSnapshot = {

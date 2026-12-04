@@ -1,5 +1,6 @@
 import { finishCatalogBatchItem } from './catalogBatch';
 import type { CatalogBatchError, CatalogBatchState } from './catalogBatch';
+import type { PluginOperationSnapshot } from './types';
 
 export interface CatalogBatchCleanup {
   operationId: string;
@@ -10,6 +11,7 @@ export interface CatalogBatchCleanup {
 interface SettlementOptions {
   complete(operationId: string): Promise<unknown>;
   cleanup(operationId: string): Promise<CatalogBatchError>;
+  getOperation(operationId: string): Promise<PluginOperationSnapshot>;
   error(reason: unknown): CatalogBatchError;
 }
 
@@ -57,6 +59,25 @@ async function cleanUp(
       cleanup: null
     };
   } catch (reason) {
-    return { state, cleanup: { operationId, failure, error: options.error(reason) } };
+    const error = options.error(reason);
+    try {
+      const operation = await options.getOperation(operationId);
+      const active = state.items.find((item) => item.status === 'running');
+      if (operation.operationId === operationId && operation.appId === active?.appId &&
+        ['error', 'rolled-back', 'complete'].includes(operation.stage) &&
+        operation.errorCode !== 'PLUGIN_ACTIVATION_CLEANUP_FAILED' &&
+        failure?.code !== 'PLUGIN_ACTIVATION_CLEANUP_FAILED') {
+        return {
+          state: finishCatalogBatchItem(state, {
+            status: 'failed',
+            error: failure ?? { code: operation.errorCode ?? error.code, message: operation.message ?? error.message }
+          }),
+          cleanup: null
+        };
+      }
+    } catch {
+      // An unconfirmed operation must retain ownership until cleanup or reconciliation succeeds.
+    }
+    return { state, cleanup: { operationId, failure, error } };
   }
 }
