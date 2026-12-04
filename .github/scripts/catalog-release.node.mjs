@@ -231,7 +231,7 @@ describe('Catalog release generation', () => {
       slug: 'aria2',
       repository: 'attsontools/ataria2',
       artifactPrefix: 'AT.Aria2',
-      name: 'Aria2 下载',
+      name: '下载工具',
       description: '多连接下载与任务历史',
       publisherId: 'com.attson',
       publisherKeySecret: 'ATARIA2_PUBLISHER_KEY_ID',
