@@ -822,7 +822,7 @@ fn entry_base_url(session: &Session) -> Result<String, PluginCommandError> {
 
 fn bootstrap(launch_token: &str) -> String {
     format!(
-        "(()=>{{const launchToken={launch_token};const report=category=>parent.postMessage({{type:'attool:frame-error',launchToken,category}},'*');addEventListener('error',event=>report(event.target&&event.target!==window?'resource':'runtime'),true);addEventListener('unhandledrejection',()=>report('runtime'));addEventListener('vite:preloadError',()=>report('preload'));}})();"
+        "(()=>{{const launchToken={launch_token};const report=category=>parent.postMessage({{type:'attool:frame-error',launchToken,category}},'*');addEventListener('error',event=>{{if(event.target&&event.target!==window){{report('resource');return}}if(event.message==='ResizeObserver loop limit exceeded'||event.message==='ResizeObserver loop completed with undelivered notifications.')return;report('runtime')}},true);addEventListener('unhandledrejection',()=>report('runtime'));addEventListener('vite:preloadError',()=>report('preload'));}})();"
     )
 }
 
@@ -920,6 +920,7 @@ mod tests {
         collections::HashMap,
         io::{Read, Write},
         net::{TcpListener, TcpStream},
+        process::Command,
         sync::Arc,
     };
 
@@ -988,6 +989,29 @@ mod tests {
 
     fn response_text(response: &[u8]) -> &str {
         std::str::from_utf8(response).unwrap()
+    }
+
+    fn bootstrap_messages(events: &str) -> serde_json::Value {
+        let source = serde_json::to_string(&super::bootstrap("\"launch\"")).unwrap();
+        let script = format!(
+            r#"
+const handlers = new Map();
+const messages = [];
+globalThis.window = globalThis;
+globalThis.parent = {{ postMessage: message => messages.push(message) }};
+globalThis.addEventListener = (type, listener) => handlers.set(type, listener);
+eval({source});
+{events}
+process.stdout.write(JSON.stringify(messages));
+"#
+        );
+        let output = Command::new("node").args(["-e", &script]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "bootstrap execution failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 
     #[test]
@@ -1062,6 +1086,30 @@ mod tests {
         assert!(response.contains(&session.launch_token));
         assert!(response.contains(&format!("<base href=\"{expected_base}\">")));
         assert!(response.contains("src=\"./assets/app.js\""));
+    }
+
+    #[test]
+    fn bootstrap_ignores_resize_observer_notifications_without_hiding_launch_failures() {
+        let messages = bootstrap_messages(
+            r#"
+handlers.get('error')({ target: globalThis, message: 'ResizeObserver loop limit exceeded' });
+handlers.get('error')({ target: globalThis, message: 'ResizeObserver loop completed with undelivered notifications.' });
+handlers.get('error')({ target: globalThis, message: 'ReferenceError: missing is not defined' });
+handlers.get('error')({ target: { tagName: 'SCRIPT' }, message: '' });
+handlers.get('unhandledrejection')({ reason: new Error('rejected') });
+handlers.get('vite:preloadError')({ payload: new Error('preload failed') });
+"#,
+        );
+
+        assert_eq!(
+            messages,
+            serde_json::json!([
+                { "type": "attool:frame-error", "launchToken": "launch", "category": "runtime" },
+                { "type": "attool:frame-error", "launchToken": "launch", "category": "resource" },
+                { "type": "attool:frame-error", "launchToken": "launch", "category": "runtime" },
+                { "type": "attool:frame-error", "launchToken": "launch", "category": "preload" }
+            ])
+        );
     }
 
     #[test]
