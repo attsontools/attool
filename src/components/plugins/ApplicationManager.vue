@@ -37,6 +37,11 @@ import {
   type CatalogBatchError,
   type CatalogBatchState
 } from './catalogBatch';
+import {
+  retryCatalogBatchCleanup,
+  settleCatalogBatchOperation,
+  type CatalogBatchCleanup
+} from './catalogBatchSettlement';
 
 type View = 'catalog' | 'installed' | 'history';
 type ManagedApp = {
@@ -61,6 +66,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   open: [id: string];
+  batchRunning: [running: boolean];
 }>();
 
 const message = useMessage();
@@ -87,6 +93,9 @@ const acceptedBatchPermissions = ref<Record<string, string[]>>({});
 const batchOperationId = ref<string | null>(null);
 const batchPreviousOperationId = ref<string | null>(null);
 const batchSettling = ref(false);
+const batchCleanup = ref<CatalogBatchCleanup | null>(null);
+
+watch(batchRunning, (running) => emit('batchRunning', running), { flush: 'sync' });
 
 const batchPlan = computed(() => createCatalogBatchPlan(
   props.store.catalogApps.value, batchMode.value, batchIncludeUpgrades.value
@@ -108,7 +117,7 @@ const batchOperation = computed(() => {
 });
 const batchProbeOperation = computed(() => {
   const operation = batchOperation.value;
-  return batchOperationId.value && operation?.stage === 'health-check' && operation.entry && !batchSettling.value
+  return batchOperationId.value && operation?.stage === 'health-check' && operation.entry && !batchSettling.value && !batchCleanup.value
     ? operation : null;
 });
 const batchActionsUnavailable = computed(() =>
@@ -375,6 +384,7 @@ function requestBatch(mode: BatchMode) {
   batchMode.value = mode;
   batchIncludeUpgrades.value = false;
   batchState.value = null;
+  batchCleanup.value = null;
   acceptedBatchPermissions.value = {};
   batchOpen.value = true;
 }
@@ -420,40 +430,55 @@ async function startNextBatchItem() {
 }
 
 async function handleBatchProbeReady() {
-  const operation = batchProbeOperation.value;
-  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value) return;
-  batchSettling.value = true;
-  try {
-    await props.store.completeCatalogInstall(operation.operationId);
-    batchState.value = finishCatalogBatchItem(batchState.value, { status: 'succeeded' });
-  } catch (reason) {
-    batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: batchFailure(reason) });
-  } finally {
-    batchOperationId.value = null;
-    batchSettling.value = false;
-  }
-  await startNextBatchItem();
+  await settleBatchProbe(true);
 }
 
 async function handleBatchProbeFailed() {
-  const operation = batchProbeOperation.value;
-  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value) return;
-  batchSettling.value = true;
-  let failure: CatalogBatchError;
-  try {
-    const failed = await props.store.failCatalogInstall(operation.operationId);
-    failure = {
+  await settleBatchProbe(false);
+}
+
+const batchSettlementOptions = {
+  complete: (operationId: string) => props.store.completeCatalogInstall(operationId),
+  cleanup: async (operationId: string): Promise<CatalogBatchError> => {
+    const failed = await props.store.failCatalogInstall(operationId);
+    if (!['error', 'rolled-back', 'complete'].includes(failed.stage)) {
+      throw { code: 'PLUGIN_CLEANUP_INCOMPLETE', message: '操作仍在执行，请重试清理' };
+    }
+    return {
       code: failed.errorCode ?? 'PLUGIN_HEALTH_CHECK_FAILED',
       message: failed.message ?? '应用健康检查失败'
     };
-  } catch (reason) {
-    failure = batchFailure(reason);
+  },
+  error: (reason: unknown) => batchFailure(reason)
+};
+
+async function settleBatchProbe(ready: boolean) {
+  const operation = batchProbeOperation.value;
+  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value || batchCleanup.value) return;
+  batchSettling.value = true;
+  try {
+    const result = await settleCatalogBatchOperation(batchState.value, operation.operationId, ready, batchSettlementOptions);
+    batchState.value = result.state;
+    batchCleanup.value = result.cleanup;
+    if (!result.cleanup) batchOperationId.value = null;
   } finally {
-    batchOperationId.value = null;
     batchSettling.value = false;
   }
-  batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: failure });
-  await startNextBatchItem();
+  if (!batchCleanup.value) await startNextBatchItem();
+}
+
+async function retryBatchCleanup() {
+  if (!batchRunning.value || !batchState.value || !batchCleanup.value || batchSettling.value) return;
+  batchSettling.value = true;
+  try {
+    const result = await retryCatalogBatchCleanup(batchState.value, batchCleanup.value, batchSettlementOptions);
+    batchState.value = result.state;
+    batchCleanup.value = result.cleanup;
+    if (!result.cleanup) batchOperationId.value = null;
+  } finally {
+    batchSettling.value = false;
+  }
+  if (!batchCleanup.value) await startNextBatchItem();
 }
 
 function openCatalogApp() {
@@ -925,11 +950,16 @@ function formatBytes(bytes: number) {
         </template>
         <div v-if="batchRunning && batchActiveItem" class="batch-current" role="status">
           <strong>{{ batchActiveItem.name }}</strong>
-          <span>{{ batchOperation ? operationStageLabel(batchOperation.stage) : '正在开始' }}</span>
+          <span>{{ batchCleanup ? '等待清理完成' : batchOperation ? operationStageLabel(batchOperation.stage) : '正在开始' }}</span>
           <span v-if="batchOperation?.stage === 'download'" class="mono">
             {{ formatBytes(batchOperation.downloadedBytes) }} / {{ formatBytes(batchOperation.totalBytes) }}
           </span>
         </div>
+        <n-alert v-if="batchCleanup" type="error" :bordered="false" role="alert">
+          <strong class="mono">{{ batchCleanup.error.code }}</strong> · {{ batchCleanup.error.message }}
+          <p>清理尚未完成，批量操作已暂停。请重试清理后继续。</p>
+          <n-button size="small" :loading="batchSettling" :disabled="batchSettling" @click="retryBatchCleanup">重试清理</n-button>
+        </n-alert>
       </div>
       <div class="batch-list">
         <n-empty v-if="!batchDisplayState.items.length" :description="batchDisplayState.skipped.length ? '没有可执行的应用' : batchMode === 'install' ? '没有待安装的应用' : '所有已安装应用均为最新版本'" />

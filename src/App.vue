@@ -41,6 +41,7 @@ const { collapsed: sidebarCollapsed, toggle: toggleSidebar } = useSidebarState()
 const { lastToolId, remember: rememberLastTool } = useLastTool();
 const { theme, toggle: toggleTheme } = useTheme();
 const pluginStore = usePluginStore();
+const catalogBatchRunning = ref(false);
 const appActivation = createAppActivationCoordinator({
   resolveTarget(appId) {
     const app = pluginStore.apps.value.find((candidate) => candidate.appId === appId);
@@ -65,10 +66,15 @@ const {
   hide: hidePalette
 } = useCommandPalette({
   tools: () => tools.value,
+  canOpen: () => !catalogBatchRunning.value,
   onOpenTool: (id) => selectTool(id)
 });
 function onPaletteOpen(v: boolean) {
-  v ? showPalette() : hidePalette();
+  v ? openSearch() : hidePalette();
+}
+function onCatalogBatchRunning(running: boolean) {
+  catalogBatchRunning.value = running;
+  if (running) hidePalette();
 }
 function onPaletteQuery(v: string) {
   paletteQuery.value = v;
@@ -128,6 +134,7 @@ const selectedPlugin = computed(() => {
 });
 
 function selectTool(id: string) {
+  if (catalogBatchRunning.value) return;
   const tool = tools.value.find((t) => t.id === id);
   if (!tool || tool.status !== 'ready') return;
   selectedToolId.value = id;
@@ -135,10 +142,12 @@ function selectTool(id: string) {
 }
 
 function goHome() {
+  if (catalogBatchRunning.value) return;
   selectedToolId.value = null;
 }
 
 function openSearch() {
+  if (catalogBatchRunning.value) return;
   showPalette();
 }
 
@@ -178,6 +187,7 @@ function handleSettingsCheck() {
         :collapsed="sidebarCollapsed"
         :plugin-workspace="selectedTool?.source === 'plugin'"
         :theme="theme"
+        :navigation-locked="catalogBatchRunning"
         @select="selectTool"
         @toggle="toggleSidebar"
         @brand="goHome"
@@ -206,6 +216,7 @@ function handleSettingsCheck() {
             :builtin-tools="builtinTools"
             :store="pluginStore"
             @open="selectTool"
+            @batch-running="onCatalogBatchRunning"
           />
         </template>
 
@@ -222,7 +233,7 @@ function handleSettingsCheck() {
       </AppShell>
 
       <CommandPalette
-        :open="paletteOpen"
+        :open="paletteOpen && !catalogBatchRunning"
         :query="paletteQuery"
         :results="paletteResults"
         @update:open="onPaletteOpen"

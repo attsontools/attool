@@ -9,6 +9,29 @@ const fakeTools: Tool[] = [
 ];
 
 describe('useCommandPalette', () => {
+  it('blocks opening and stale result selections while navigation is locked, then resumes normally', () => {
+    let locked = false;
+    let selectedTool: string | null = null;
+    const cp = useCommandPalette({
+      tools: () => fakeTools,
+      canOpen: () => !locked,
+      onOpenTool: (id) => { selectedTool = id; }
+    });
+    const staleSelection = cp.results.value[0];
+    locked = true;
+
+    cp.show();
+    staleSelection.onSelect();
+    expect(cp.open.value).toBe(false);
+    expect(selectedTool).toBeNull();
+
+    locked = false;
+    cp.show();
+    expect(cp.open.value).toBe(true);
+    staleSelection.onSelect();
+    expect(selectedTool).toBe('plugin:com.attson.http');
+  });
+
   it('空 query 时按分区列出全部 tool', () => {
     const onOpenTool = vi.fn();
     const cp = useCommandPalette({ tools: () => fakeTools, onOpenTool });
