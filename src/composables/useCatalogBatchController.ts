@@ -43,6 +43,7 @@ export function createCatalogBatchController(store: CatalogBatchControllerStore)
   const cleanup = ref<CatalogBatchCleanup | null>(null);
   let acceptedPermissions: Record<string, string[]> = {};
   const requestedCancellations = new Set<string>();
+  const cancellationRequestsInFlight = new Set<string>();
 
   const summary = computed(() => state.value ? summarizeCatalogBatch(state.value) : null);
   const activeItem = computed(() =>
@@ -98,6 +99,7 @@ export function createCatalogBatchController(store: CatalogBatchControllerStore)
     running.value = false;
     cancelling.value = false;
     requestedCancellations.clear();
+    cancellationRequestsInFlight.clear();
     return true;
   }
 
@@ -118,6 +120,7 @@ export function createCatalogBatchController(store: CatalogBatchControllerStore)
     operationId.value = null;
     previousOperationId.value = null;
     requestedCancellations.clear();
+    cancellationRequestsInFlight.clear();
     await startNextItem();
   }
 
@@ -204,16 +207,27 @@ export function createCatalogBatchController(store: CatalogBatchControllerStore)
 
   async function requestCurrentCancellation(current: PluginOperationSnapshot | null) {
     if (!current || requestedCancellations.has(current.operationId) ||
+        cancellationRequestsInFlight.has(current.operationId) ||
         !['download', 'verify', 'staging', 'health-check'].includes(current.stage)) return;
-    requestedCancellations.add(current.operationId);
+    cancellationRequestsInFlight.add(current.operationId);
+    let delivered = false;
     try {
       const cancelled = await store.cancelCatalogInstall(current.operationId);
+      requestedCancellations.add(current.operationId);
+      delivered = true;
       if (['complete', 'error', 'rolled-back'].includes(cancelled.stage) && activeItem.value) {
         finishCurrent(cancelled);
         finishIfDone();
       }
     } catch {
       // Activate and rollback are allowed to reach a safe terminal state.
+    } finally {
+      cancellationRequestsInFlight.delete(current.operationId);
+    }
+    const latest = currentOperation();
+    if (!delivered && cancelling.value && latest?.operationId === current.operationId &&
+        latest.stage !== current.stage) {
+      await requestCurrentCancellation(latest);
     }
   }
 
@@ -232,6 +246,8 @@ export function createCatalogBatchController(store: CatalogBatchControllerStore)
     operationId.value = null;
     previousOperationId.value = null;
     acceptedPermissions = {};
+    requestedCancellations.clear();
+    cancellationRequestsInFlight.clear();
   }
 
   watch(operation, (current) => {

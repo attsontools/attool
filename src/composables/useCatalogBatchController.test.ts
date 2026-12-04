@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { nextTick, reactive, ref } from 'vue';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -59,7 +59,7 @@ function plan(ids = ['A', 'B']): CatalogBatchPlan {
 function fakeStore(): CatalogBatchControllerStore & {
   operations: Map<string, PluginOperationSnapshot>;
 } {
-  const operations = new Map<string, PluginOperationSnapshot>();
+  const operations = reactive(new Map<string, PluginOperationSnapshot>());
   return {
     operations,
     error: ref(null),
@@ -160,6 +160,43 @@ describe('createCatalogBatchController', () => {
     expect(controller.running.value).toBe(false);
     expect(controller.state.value?.items.map((item) => item.status))
       .toEqual(['cancelled', 'cancelled']);
+  });
+
+  it('retries cancellation after a phase-transition race rejects the first request', async () => {
+    const store = fakeStore();
+    const active = deferred<PluginOperationSnapshot>();
+    const downloading = operation('A', 'download');
+    vi.mocked(store.installCatalog).mockImplementationOnce(async () => {
+      store.operations.set('A', downloading);
+      return active.promise;
+    });
+    const cancelled = operation('A', 'error');
+    cancelled.errorCode = 'PLUGIN_OPERATION_CANCELLED';
+    cancelled.message = '已取消';
+    vi.mocked(store.cancelCatalogInstall)
+      .mockRejectedValueOnce({
+        code: 'PLUGIN_OPERATION_NOT_CANCELLABLE',
+        message: '操作正在切换阶段'
+      })
+      .mockImplementationOnce(async () => {
+        store.operations.set('A', cancelled);
+        return cancelled;
+      });
+    const controller = createCatalogBatchController(store);
+    const start = controller.start(plan(), {});
+    await nextTick();
+
+    await controller.cancel();
+    store.operations.set('A', operation('A', 'health-check'));
+    await nextTick();
+
+    expect(store.cancelCatalogInstall).toHaveBeenCalledTimes(2);
+    expect(controller.running.value).toBe(false);
+    expect(controller.state.value?.items.map((item) => item.status))
+      .toEqual(['cancelled', 'cancelled']);
+
+    active.reject({ code: 'PLUGIN_OPERATION_CANCELLED', message: '已取消' });
+    await start;
   });
 
   it('waits for activation to finish safely after batch cancellation', async () => {
