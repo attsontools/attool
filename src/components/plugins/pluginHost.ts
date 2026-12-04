@@ -15,6 +15,8 @@ const CLIPBOARD_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const CLIPBOARD_LIST_MAX_ITEMS = 100;
 const DOWNLOAD_TASK_METHODS = new Set([
   'download.defaultDirectory',
+  'download.settings.get',
+  'download.settings.update',
   'download.tasks.list',
   'download.tasks.start',
   'download.tasks.cancel',
