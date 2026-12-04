@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watchEffect } from 'vue';
+import { computed, onMounted, ref, watch, watchEffect } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   NAlert,
@@ -16,7 +16,7 @@ import {
 } from 'naive-ui';
 
 import type { PluginStoreController } from '../../composables/usePluginStore';
-import type { ManagedCatalogApp, NativeServiceStatus, PluginHistoryRecord } from './types';
+import type { ManagedCatalogApp, NativeServiceStatus, PluginHistoryRecord, PluginOperationSnapshot } from './types';
 import type { Tool } from '../../types/tool';
 import PluginInstallProbe from './PluginInstallProbe.vue';
 import PluginPermissionConsent from './PluginPermissionConsent.vue';
@@ -26,6 +26,17 @@ import {
   permissionConfirmationComplete
 } from './catalogMerge';
 import { applicationDisplayName } from './applicationDisplayName';
+import {
+  createCatalogBatchPlan,
+  createCatalogBatchState,
+  finishCatalogBatchItem,
+  nextCatalogBatchItem,
+  startNextCatalogBatchItem,
+  summarizeCatalogBatch,
+  type BatchMode,
+  type CatalogBatchError,
+  type CatalogBatchState
+} from './catalogBatch';
 
 type View = 'catalog' | 'installed' | 'history';
 type ManagedApp = {
@@ -67,6 +78,49 @@ const acceptedCatalogPermissions = ref<string[]>([]);
 const uninstallOpen = ref(false);
 const deleteData = ref(false);
 const deleteDataConfirmOpen = ref(false);
+const batchMode = ref<BatchMode>('install');
+const batchIncludeUpgrades = ref(false);
+const batchState = ref<CatalogBatchState | null>(null);
+const batchOpen = ref(false);
+const batchRunning = ref(false);
+const acceptedBatchPermissions = ref<Record<string, string[]>>({});
+const batchOperationId = ref<string | null>(null);
+const batchPreviousOperationId = ref<string | null>(null);
+const batchSettling = ref(false);
+
+const batchPlan = computed(() => createCatalogBatchPlan(
+  props.store.catalogApps.value, batchMode.value, batchIncludeUpgrades.value
+));
+const batchDisplayState = computed(() => batchState.value ?? createCatalogBatchState(batchPlan.value));
+const batchSummary = computed(() => summarizeCatalogBatch(batchDisplayState.value));
+const batchPermissionsConfirmed = computed(() => batchPlan.value.items.every((item) =>
+  permissionConfirmationComplete(item.permissions, acceptedBatchPermissions.value[item.appId] ?? [])
+));
+const batchActiveItem = computed(() => batchState.value?.items.find((item) => item.status === 'running') ?? null);
+const batchOperation = computed(() => {
+  const item = batchActiveItem.value;
+  if (!item) return null;
+  const operation = props.store.operationForApp(item.appId);
+  if (!operation) return null;
+  return batchOperationId.value
+    ? operation.operationId === batchOperationId.value ? operation : null
+    : operation.operationId !== batchPreviousOperationId.value ? operation : null;
+});
+const batchProbeOperation = computed(() => {
+  const operation = batchOperation.value;
+  return batchOperationId.value && operation?.stage === 'health-check' && operation.entry && !batchSettling.value
+    ? operation : null;
+});
+const batchActionsUnavailable = computed(() =>
+  batchRunning.value || installing.value || props.store.busyAppIds.value.size > 0 ||
+  props.store.catalogLoading.value || props.store.catalogRefreshing.value ||
+  props.store.catalogApps.value.some((app) => props.store.operationIsActive(app.appId)) ||
+  props.store.apps.value.some((app) => props.store.operationIsActive(app.appId))
+);
+
+watch(batchPlan, () => {
+  if (!batchRunning.value && !batchState.value) acceptedBatchPermissions.value = {};
+});
 
 const installedApps = computed<ManagedApp[]>(() => [
   ...props.builtinTools
@@ -135,6 +189,12 @@ const selectedRemoteBusy = computed(() => {
   if (props.store.busyAppIds.value.has(appId)) return true;
   return props.store.operationIsActive(appId);
 });
+const installProbeOperation = computed(() => {
+  if (batchRunning.value) return batchProbeOperation.value;
+  const operation = selectedOperation.value;
+  return operation?.stage === 'health-check' && operation.entry && props.store.operationIsActive(operation.appId)
+    ? operation : null;
+});
 
 function activeOperationForApp(appId: string) {
   return props.store.operationIsActive(appId) ? props.store.operationForApp(appId) : null;
@@ -183,6 +243,7 @@ onMounted(() => {
 });
 
 async function refreshCatalog(notify = true) {
+  if (batchRunning.value) return;
   try {
     await props.store.refreshCatalog();
     if (notify) message.success('应用目录已刷新');
@@ -192,6 +253,7 @@ async function refreshCatalog(notify = true) {
 }
 
 async function choosePackage() {
+  if (batchRunning.value) return;
   const path = await open({
     multiple: false,
     filters: [{ name: 'AT Tool 应用包', extensions: ['atpkg'] }]
@@ -208,7 +270,7 @@ async function choosePackage() {
 }
 
 async function confirmInstall() {
-  if (!localPermissionsConfirmed.value || !installPath.value) return;
+  if (batchRunning.value || !localPermissionsConfirmed.value || !installPath.value) return;
   installing.value = true;
   try {
     const installed = await props.store.install(installPath.value);
@@ -224,7 +286,7 @@ async function confirmInstall() {
 }
 
 function requestCatalogInstall() {
-  if (!selectedCatalog.value?.remoteActionsAllowed) return;
+  if (batchRunning.value || !selectedCatalog.value?.remoteActionsAllowed || selectedRemoteBusy.value) return;
   catalogOperationMode.value = 'install';
   acceptedCatalogPermissions.value = [];
   catalogInstallOpen.value = true;
@@ -232,7 +294,7 @@ function requestCatalogInstall() {
 
 function requestCatalogUpdate() {
   const app = selectedCatalog.value;
-  if (!app?.remoteActionsAllowed || !app.updateAvailable) return;
+  if (batchRunning.value || !app?.remoteActionsAllowed || !app.updateAvailable || selectedRemoteBusy.value) return;
   catalogOperationMode.value = 'update';
   acceptedCatalogPermissions.value = [];
   catalogInstallOpen.value = true;
@@ -240,7 +302,7 @@ function requestCatalogUpdate() {
 
 async function confirmCatalogInstall() {
   const app = selectedCatalog.value;
-  if (!app || !catalogPermissionsConfirmed.value) return;
+  if (batchRunning.value || !app || !catalogPermissionsConfirmed.value || selectedRemoteBusy.value) return;
   try {
     if (catalogOperationMode.value === 'update') {
       await props.store.updateCatalog(app.appId, [...acceptedCatalogPermissions.value]);
@@ -253,6 +315,7 @@ async function confirmCatalogInstall() {
 }
 
 function canRetry(record: PluginHistoryRecord) {
+  if (batchRunning.value) return false;
   if (record.result !== 'failed') return false;
   const app = props.store.catalogApps.value.find((catalogApp) => catalogApp.appId === record.appId);
   if (!app?.remoteActionsAllowed) return false;
@@ -261,6 +324,7 @@ function canRetry(record: PluginHistoryRecord) {
 }
 
 function requestHistoryRetry(record: PluginHistoryRecord) {
+  if (batchRunning.value) return;
   const app = props.store.catalogApps.value.find((catalogApp) => catalogApp.appId === record.appId);
   if (!app?.remoteActionsAllowed) {
     message.error('当前目录无法提供此应用，请刷新目录后重试');
@@ -273,6 +337,7 @@ function requestHistoryRetry(record: PluginHistoryRecord) {
 }
 
 async function completeCatalogInstall() {
+  if (batchRunning.value) return;
   const current = selectedOperation.value;
   if (!current || current.stage !== 'health-check') return;
   try {
@@ -287,6 +352,7 @@ async function completeCatalogInstall() {
 }
 
 async function failCatalogInstall() {
+  if (batchRunning.value) return;
   const current = selectedOperation.value;
   if (!current || current.stage !== 'health-check') return;
   try {
@@ -296,12 +362,107 @@ async function failCatalogInstall() {
   }
 }
 
+function requestBatchInstall() {
+  requestBatch('install');
+}
+
+function requestBatchUpgrade() {
+  requestBatch('upgrade');
+}
+
+function requestBatch(mode: BatchMode) {
+  if (batchActionsUnavailable.value) return;
+  batchMode.value = mode;
+  batchIncludeUpgrades.value = false;
+  batchState.value = null;
+  acceptedBatchPermissions.value = {};
+  batchOpen.value = true;
+}
+
+async function startBatch() {
+  if (batchActionsUnavailable.value || batchState.value || !batchPermissionsConfirmed.value || !batchPlan.value.items.length) return;
+  batchState.value = createCatalogBatchState(batchPlan.value);
+  batchRunning.value = true;
+  await startNextBatchItem();
+}
+
+function batchFailure(reason?: unknown, operation?: PluginOperationSnapshot | null): CatalogBatchError {
+  const stable = props.store.error.value;
+  if (stable) return { code: stable.code, message: stable.message };
+  if (operation?.errorCode) return { code: operation.errorCode, message: operation.message ?? '应用操作失败' };
+  return { code: 'PLUGIN_INSTALL_FAILED', message: String(reason ?? '应用操作失败') };
+}
+
+async function startNextBatchItem() {
+  while (batchRunning.value && batchState.value) {
+    const next = nextCatalogBatchItem(batchState.value);
+    if (!next) {
+      if (batchSummary.value.done) batchRunning.value = false;
+      return;
+    }
+    batchState.value = startNextCatalogBatchItem(batchState.value);
+    batchPreviousOperationId.value = props.store.operationForApp(next.appId)?.operationId ?? null;
+    batchOperationId.value = null;
+    try {
+      const operation = next.action === 'update'
+        ? await props.store.updateCatalog(next.appId, [...(acceptedBatchPermissions.value[next.appId] ?? [])])
+        : await props.store.installCatalog(next.appId, [...(acceptedBatchPermissions.value[next.appId] ?? [])]);
+      batchOperationId.value = operation.operationId;
+      if (operation.stage !== 'complete' && operation.stage !== 'error' && operation.stage !== 'rolled-back') return;
+      batchState.value = finishCatalogBatchItem(batchState.value, operation.stage === 'complete'
+        ? { status: 'succeeded' }
+        : { status: 'failed', error: batchFailure(undefined, operation) });
+    } catch (reason) {
+      batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: batchFailure(reason) });
+    }
+    batchOperationId.value = null;
+  }
+}
+
+async function handleBatchProbeReady() {
+  const operation = batchProbeOperation.value;
+  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value) return;
+  batchSettling.value = true;
+  try {
+    await props.store.completeCatalogInstall(operation.operationId);
+    batchState.value = finishCatalogBatchItem(batchState.value, { status: 'succeeded' });
+  } catch (reason) {
+    batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: batchFailure(reason) });
+  } finally {
+    batchOperationId.value = null;
+    batchSettling.value = false;
+  }
+  await startNextBatchItem();
+}
+
+async function handleBatchProbeFailed() {
+  const operation = batchProbeOperation.value;
+  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value) return;
+  batchSettling.value = true;
+  let failure: CatalogBatchError;
+  try {
+    const failed = await props.store.failCatalogInstall(operation.operationId);
+    failure = {
+      code: failed.errorCode ?? 'PLUGIN_HEALTH_CHECK_FAILED',
+      message: failed.message ?? '应用健康检查失败'
+    };
+  } catch (reason) {
+    failure = batchFailure(reason);
+  } finally {
+    batchOperationId.value = null;
+    batchSettling.value = false;
+  }
+  batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: failure });
+  await startNextBatchItem();
+}
+
 function openCatalogApp() {
   const app = selectedCatalog.value;
   if (app?.installedVersion && app.enabled) emit('open', `plugin:${app.appId}`);
 }
 
 async function toggleSelected() {
+  if (batchRunning.value) return;
   const app = selectedInstalled.value;
   if (!app || app.source !== 'plugin') return;
   try {
@@ -313,6 +474,7 @@ async function toggleSelected() {
 }
 
 function requestUninstall() {
+  if (batchRunning.value) return;
   deleteData.value = false;
   uninstallOpen.value = true;
 }
@@ -327,6 +489,7 @@ function continueUninstall() {
 }
 
 async function performUninstall(removeData: boolean) {
+  if (batchRunning.value) return;
   const app = selectedInstalled.value;
   if (!app || app.source !== 'plugin') return;
   try {
@@ -383,6 +546,7 @@ function formatBytes(bytes: number) {
               circle
               aria-label="刷新应用目录"
               :loading="store.catalogRefreshing.value"
+              :disabled="batchRunning"
               @click="refreshCatalog()"
             >
               <template #icon>
@@ -397,7 +561,7 @@ function formatBytes(bytes: number) {
           </template>
           刷新应用目录
         </n-tooltip>
-        <n-button secondary @click="choosePackage">
+        <n-button secondary :disabled="batchRunning" @click="choosePackage">
           <template #icon>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M12 3v12" />
@@ -433,6 +597,10 @@ function formatBytes(bytes: number) {
         clearable
         :placeholder="view === 'catalog' ? '搜索应用目录' : '搜索已安装应用'"
       />
+      <div v-if="view === 'catalog'" class="catalog-actions">
+        <n-button size="small" secondary :disabled="batchActionsUnavailable || !catalog" @click="requestBatchInstall">一键安装</n-button>
+        <n-button size="small" secondary :disabled="batchActionsUnavailable || !catalog" @click="requestBatchUpgrade">一键升级</n-button>
+      </div>
       <span v-if="view === 'catalog' && catalog" class="catalog-meta">
         Catalog #{{ catalog.catalogSequence }} · {{ new Date(catalog.generatedAt).toLocaleString() }}
       </span>
@@ -459,7 +627,7 @@ function formatBytes(bytes: number) {
           <template #extra>
             <div class="state-actions">
               <span class="error-code">{{ catalogError.code }}</span>
-              <n-button size="small" secondary @click="refreshCatalog()">重试</n-button>
+              <n-button size="small" secondary :disabled="batchRunning" @click="refreshCatalog()">重试</n-button>
             </div>
           </template>
         </n-empty>
@@ -469,7 +637,7 @@ function formatBytes(bytes: number) {
         <n-empty description="应用目录已过期">
           <template #extra>
             <div class="state-actions">
-              <n-button size="small" secondary @click="refreshCatalog()">刷新目录</n-button>
+              <n-button size="small" secondary :disabled="batchRunning" @click="refreshCatalog()">刷新目录</n-button>
               <n-button size="small" @click="switchView('installed')">查看已安装</n-button>
             </div>
           </template>
@@ -582,7 +750,7 @@ function formatBytes(bytes: number) {
               <n-button
                 v-if="selectedCatalog.updateAvailable"
                 secondary
-                :disabled="!selectedCatalog.remoteActionsAllowed"
+                :disabled="batchRunning || selectedRemoteBusy || !selectedCatalog.remoteActionsAllowed"
                 :loading="selectedRemoteBusy"
                 @click="requestCatalogUpdate"
               >升级</n-button>
@@ -590,7 +758,7 @@ function formatBytes(bytes: number) {
             <n-button
               v-else
               type="primary"
-              :disabled="!selectedCatalog.remoteActionsAllowed"
+              :disabled="batchRunning || selectedRemoteBusy || !selectedCatalog.remoteActionsAllowed"
               :loading="selectedRemoteBusy"
               @click="requestCatalogInstall"
             >安装</n-button>
@@ -687,10 +855,10 @@ function formatBytes(bytes: number) {
               打开
             </n-button>
             <template v-if="selectedInstalled.source === 'plugin'">
-              <n-button secondary :loading="busy" @click="toggleSelected">
+              <n-button secondary :loading="busy" :disabled="batchRunning" @click="toggleSelected">
                 {{ selectedInstalled.enabled ? '停用' : '启用' }}
               </n-button>
-              <n-button type="error" secondary :loading="busy" @click="requestUninstall">卸载</n-button>
+              <n-button type="error" secondary :loading="busy" :disabled="batchRunning" @click="requestUninstall">卸载</n-button>
             </template>
           </div>
         </article>
@@ -729,11 +897,81 @@ function formatBytes(bytes: number) {
     </div>
 
     <PluginInstallProbe
-      v-if="selectedOperation?.stage === 'health-check' && selectedOperation.entry && store.operationIsActive(selectedOperation.appId)"
-      :operation="selectedOperation"
-      @ready="completeCatalogInstall"
-      @failed="failCatalogInstall"
+      v-if="installProbeOperation"
+      :key="installProbeOperation.operationId"
+      :operation="installProbeOperation"
+      @ready="batchRunning ? handleBatchProbeReady() : completeCatalogInstall()"
+      @failed="batchRunning ? handleBatchProbeFailed() : failCatalogInstall()"
     />
+
+    <n-modal
+      v-model:show="batchOpen"
+      preset="card"
+      :title="batchMode === 'install' ? '一键安装官方应用' : '一键升级官方应用'"
+      class="install-modal"
+      :mask-closable="!batchRunning"
+      :close-on-esc="!batchRunning"
+      :closable="!batchRunning"
+    >
+      <div class="batch-overview">
+        <n-checkbox v-if="batchMode === 'install' && !batchState" v-model:checked="batchIncludeUpgrades">
+          同时升级已有更新的应用
+        </n-checkbox>
+        <p v-if="!batchState">按列表顺序逐个执行，单个应用失败后继续处理其余应用。</p>
+        <template v-else>
+          <strong>{{ batchRunning ? `已处理 ${batchSummary.completed} / ${batchSummary.total}` : '批量操作完成' }}</strong>
+          <n-progress type="line" color="var(--accent)" :show-indicator="false" :percentage="batchSummary.total ? Math.round(batchSummary.completed / batchSummary.total * 100) : 100" />
+          <p aria-live="polite">成功 {{ batchSummary.succeeded }} · 失败 {{ batchSummary.failed }} · 跳过 {{ batchSummary.skipped }}</p>
+        </template>
+        <div v-if="batchRunning && batchActiveItem" class="batch-current" role="status">
+          <strong>{{ batchActiveItem.name }}</strong>
+          <span>{{ batchOperation ? operationStageLabel(batchOperation.stage) : '正在开始' }}</span>
+          <span v-if="batchOperation?.stage === 'download'" class="mono">
+            {{ formatBytes(batchOperation.downloadedBytes) }} / {{ formatBytes(batchOperation.totalBytes) }}
+          </span>
+        </div>
+      </div>
+      <div class="batch-list">
+        <n-empty v-if="!batchDisplayState.items.length" :description="batchDisplayState.skipped.length ? '没有可执行的应用' : batchMode === 'install' ? '没有待安装的应用' : '所有已安装应用均为最新版本'" />
+        <section v-for="item in batchDisplayState.items" :key="item.appId" class="batch-item">
+          <div class="batch-item-heading">
+            <strong>{{ item.name }}</strong>
+            <n-tag v-if="batchState" size="small" :bordered="false" :type="item.status === 'failed' ? 'error' : item.status === 'succeeded' ? 'success' : 'default'">
+              {{ { pending: '等待中', running: '处理中', succeeded: '成功', failed: '失败' }[item.status] }}
+            </n-tag>
+            <span v-else>{{ actionLabel(item.action) }}</span>
+          </div>
+          <span class="mono batch-version">{{ item.fromVersion ?? '未安装' }} → {{ item.toVersion }}</span>
+          <template v-if="!batchState">
+            <h4>{{ item.action === 'update' ? '新增权限' : '请求权限' }}</h4>
+            <PluginPermissionConsent
+              v-if="item.permissions.length"
+              :model-value="acceptedBatchPermissions[item.appId] ?? []"
+              :permissions="item.permissions"
+              @update:model-value="acceptedBatchPermissions[item.appId] = $event"
+            />
+            <p v-else>{{ item.action === 'update' ? '权限未增加，无需重复授权。' : '此应用不请求宿主权限。' }}</p>
+          </template>
+          <p v-if="item.error" class="batch-failure"><strong class="mono">{{ item.error.code }}</strong> · {{ item.error.message }}</p>
+        </section>
+        <section v-if="batchDisplayState.skipped.length" class="batch-skipped">
+          <h4>跳过 {{ batchDisplayState.skipped.length }} 个应用</h4>
+          <p v-for="item in batchDisplayState.skipped" :key="item.appId"><strong>{{ item.name }}</strong> · {{ item.reason }}</p>
+        </section>
+      </div>
+      <template #footer>
+        <div class="modal-actions">
+          <n-button :disabled="batchRunning" @click="batchOpen = false">{{ batchState ? '关闭' : '取消' }}</n-button>
+          <n-button
+            v-if="!batchState || batchRunning"
+            type="primary"
+            :disabled="batchActionsUnavailable || !batchPermissionsConfirmed || !batchPlan.items.length"
+            :loading="batchRunning"
+            @click="startBatch"
+          >{{ batchRunning ? '正在执行' : `确认并开始 (${batchPlan.items.length})` }}</n-button>
+        </div>
+      </template>
+    </n-modal>
 
     <n-modal
       v-model:show="catalogInstallOpen"
@@ -741,7 +979,8 @@ function formatBytes(bytes: number) {
       :title="catalogOperationMode === 'update' ? '升级官方应用' : '安装官方应用'"
       class="install-modal"
       :mask-closable="false"
-      :closable="true"
+      :closable="!batchRunning"
+      :close-on-esc="!batchRunning"
     >
       <template v-if="selectedCatalog">
         <div class="package-heading">
@@ -760,7 +999,7 @@ function formatBytes(bytes: number) {
             v-if="requiredCatalogPermissions.length"
             v-model="acceptedCatalogPermissions"
             :permissions="requiredCatalogPermissions"
-            :disabled="selectedRemoteBusy"
+            :disabled="batchRunning || selectedRemoteBusy"
           />
           <n-alert v-else-if="catalogOperationMode === 'update'" type="info" :bordered="false">
             权限未增加，无需重复授权；当前启停状态和用户数据保持不变。
@@ -791,12 +1030,12 @@ function formatBytes(bytes: number) {
       </template>
       <template #footer>
         <div class="modal-actions">
-          <n-button @click="catalogInstallOpen = false">
+          <n-button :disabled="batchRunning" @click="catalogInstallOpen = false">
             {{ selectedRemoteBusy ? '收起到后台' : '取消' }}
           </n-button>
           <n-button
             type="primary"
-            :disabled="!catalogPermissionsConfirmed || selectedRemoteBusy"
+            :disabled="batchRunning || !catalogPermissionsConfirmed || selectedRemoteBusy"
             :loading="selectedRemoteBusy"
             @click="confirmCatalogInstall"
           >
@@ -875,6 +1114,20 @@ function formatBytes(bytes: number) {
 .toolbar { flex: none; display: flex; align-items: center; gap: 12px; }
 .toolbar :deep(.n-input) { width: min(360px, 55%); }
 .catalog-meta { margin-left: auto; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-xxs); }
+.catalog-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.batch-overview { display: grid; gap: 10px; padding-bottom: 12px; }
+.batch-overview p, .batch-item p, .batch-skipped p { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.batch-current { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.batch-current strong { color: var(--text); }
+.batch-list { max-height: 52vh; overflow: auto; border-top: 1px solid var(--line); }
+.batch-item, .batch-skipped { display: grid; gap: 8px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.batch-item-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.batch-item-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.batch-item-heading > span, .batch-item-heading :deep(.n-tag) { flex: none; }
+.batch-item-heading > span, .batch-version { color: var(--text-muted); font-size: var(--fs-xs); }
+.batch-version, .batch-item :deep(.permission-disclosure) { overflow-wrap: anywhere; }
+.batch-item h4, .batch-skipped h4 { margin: 0; font-size: var(--fs-xs); }
+.batch-item .batch-failure { color: var(--error); }
 .tab-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
 .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, .72fr) minmax(420px, 1.28fr); border: 1px solid var(--line); border-radius: var(--radius-md); overflow: hidden; background: var(--bg-elevated); }
 .app-list { min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line); }
@@ -932,6 +1185,8 @@ function formatBytes(bytes: number) {
 :global(.install-modal) { width: min(640px, 92vw); }
 :global(.confirm-modal) { width: min(480px, 92vw); }
 @media (max-width: 900px) {
+  .toolbar { flex-wrap: wrap; }
+  .catalog-meta { flex-basis: 100%; margin-left: 0; }
   .manager-header { align-items: flex-start; }
   .header-actions { flex-wrap: wrap; justify-content: flex-end; }
   .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(180px, .8fr) minmax(240px, 1.2fr); }
@@ -941,6 +1196,7 @@ function formatBytes(bytes: number) {
   .history-row { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 620px) {
+  .batch-list { max-height: 45vh; }
   .manager-header { display: grid; }
   .header-actions { justify-content: flex-start; }
   .toolbar { align-items: stretch; flex-direction: column; }

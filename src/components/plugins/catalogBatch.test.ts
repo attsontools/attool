@@ -4,6 +4,7 @@ import {
   createCatalogBatchPlan,
   createCatalogBatchState,
   finishCatalogBatchItem,
+  nextCatalogBatchItem,
   startNextCatalogBatchItem,
   summarizeCatalogBatch
 } from './catalogBatch';
@@ -167,6 +168,30 @@ describe('CatalogBatchState', () => {
   function initialState() {
     return createCatalogBatchState(createCatalogBatchPlan(apps, 'install', true));
   }
+
+  it('exposes the next pending item only after success or failure releases the active item', () => {
+    let state = createCatalogBatchState(createCatalogBatchPlan([
+      catalogApp('A'), catalogApp('B'), catalogApp('C')
+    ], 'install', false));
+    const order: string[] = [];
+    for (const appId of ['A', 'B', 'C']) {
+      expect(nextCatalogBatchItem(state)?.appId).toBe(appId);
+      expect(state.items.filter((item) => item.status === 'running')).toHaveLength(0);
+      state = startNextCatalogBatchItem(state);
+      order.push(state.items.find((item) => item.status === 'running')!.appId);
+      expect(state.items.filter((item) => item.status === 'running')).toHaveLength(1);
+      expect(nextCatalogBatchItem(state)).toBeNull();
+      state = finishCatalogBatchItem(state, appId === 'B'
+        ? { status: 'failed', error: { code: 'PLUGIN_DOWNLOAD_HTTP_FAILED', message: 'download failed' } }
+        : { status: 'succeeded' });
+      expect(state.items.filter((item) => item.status === 'running')).toHaveLength(0);
+    }
+    expect(order).toEqual(['A', 'B', 'C']);
+    expect(state.items[1].error)
+      .toEqual({ code: 'PLUGIN_DOWNLOAD_HTTP_FAILED', message: 'download failed' });
+    expect(nextCatalogBatchItem(state)).toBeNull();
+    expect(summarizeCatalogBatch(state)).toMatchObject({ succeeded: 2, failed: 1, done: true });
+  });
 
   it('runs in plan order and continues after a failure to summarize two successes and one failure', () => {
     const initial = initialState();

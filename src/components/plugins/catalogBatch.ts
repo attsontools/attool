@@ -102,13 +102,18 @@ export function createCatalogBatchState(plan: CatalogBatchPlan): CatalogBatchSta
   };
 }
 
+export function nextCatalogBatchItem(state: CatalogBatchState): CatalogBatchItemState | null {
+  if (runningItemIndex(state) !== -1) return null;
+  return state.items.find((item) => item.status === 'pending') ?? null;
+}
+
 export function startNextCatalogBatchItem(state: CatalogBatchState): CatalogBatchState {
   if (runningItemIndex(state) !== -1) throw new Error('A batch item is already running');
-  const nextIndex = state.items.findIndex((item) => item.status === 'pending');
-  if (nextIndex === -1) return state;
+  const next = nextCatalogBatchItem(state);
+  if (!next) return state;
   return {
     ...state,
-    items: state.items.map((item, index) => index === nextIndex
+    items: state.items.map((item) => item === next
       ? { ...item, status: 'running', error: null }
       : item)
   };
