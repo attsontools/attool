@@ -14,6 +14,7 @@ import { useSidebarState } from './composables/useSidebarState';
 import { useLastTool } from './composables/useLastTool';
 import { useTheme } from './composables/useTheme';
 import { usePluginStore } from './composables/usePluginStore';
+import { createCatalogBatchController } from './composables/useCatalogBatchController';
 import { builtinTools } from './builtinTools';
 import UpdateBanner from './components/shell/UpdateBanner.vue';
 import SettingsModal from './components/shell/SettingsModal.vue';
@@ -21,6 +22,8 @@ import { useUpdater } from './composables/useUpdater';
 import { useUpdaterPrefs } from './composables/useUpdaterPrefs';
 import type { Tool } from './types/tool';
 import { createAppActivationCoordinator } from './components/plugins/appActivation';
+import PluginInstallProbe from './components/plugins/PluginInstallProbe.vue';
+import type { CatalogDownloadSettings, PluginCommandError } from './components/plugins/types';
 const ApplicationManager = defineAsyncComponent(
   () => import('./components/plugins/ApplicationManager.vue')
 );
@@ -41,7 +44,7 @@ const { collapsed: sidebarCollapsed, toggle: toggleSidebar } = useSidebarState()
 const { lastToolId, remember: rememberLastTool } = useLastTool();
 const { theme, toggle: toggleTheme } = useTheme();
 const pluginStore = usePluginStore();
-const catalogBatchRunning = ref(false);
+const catalogBatch = createCatalogBatchController(pluginStore);
 const appActivation = createAppActivationCoordinator({
   resolveTarget(appId) {
     const app = pluginStore.apps.value.find((candidate) => candidate.appId === appId);
@@ -66,15 +69,10 @@ const {
   hide: hidePalette
 } = useCommandPalette({
   tools: () => tools.value,
-  canOpen: () => !catalogBatchRunning.value,
   onOpenTool: (id) => selectTool(id)
 });
 function onPaletteOpen(v: boolean) {
   v ? openSearch() : hidePalette();
-}
-function onCatalogBatchRunning(running: boolean) {
-  catalogBatchRunning.value = running;
-  if (running) hidePalette();
 }
 function onPaletteQuery(v: string) {
   paletteQuery.value = v;
@@ -82,6 +80,7 @@ function onPaletteQuery(v: string) {
 const { state: updaterState, check: updaterCheck, install: updaterInstall, relaunch: updaterRelaunch, dismiss: updaterDismiss } = useUpdater();
 const { autoCheck: updaterAutoCheck, setAutoCheck: updaterSetAutoCheck, skipVersion: updaterSkipVersion, shouldSkip: updaterShouldSkip } = useUpdaterPrefs();
 const settingsOpen = ref(false);
+const catalogSettingsError = ref<PluginCommandError | null>(null);
 const naiveTheme = computed(() => (theme.value === 'dark' ? darkTheme : null));
 const naiveOverrides = computed(() => (theme.value === 'dark' ? darkOverrides : lightOverrides));
 const initialToolId = (() => {
@@ -134,7 +133,6 @@ const selectedPlugin = computed(() => {
 });
 
 function selectTool(id: string) {
-  if (catalogBatchRunning.value) return;
   const tool = tools.value.find((t) => t.id === id);
   if (!tool || tool.status !== 'ready') return;
   selectedToolId.value = id;
@@ -142,12 +140,10 @@ function selectTool(id: string) {
 }
 
 function goHome() {
-  if (catalogBatchRunning.value) return;
   selectedToolId.value = null;
 }
 
 function openSearch() {
-  if (catalogBatchRunning.value) return;
   showPalette();
 }
 
@@ -158,7 +154,16 @@ function handleSkip() {
   updaterDismiss();
 }
 function openSettings() {
+  catalogSettingsError.value = null;
   settingsOpen.value = true;
+}
+async function updateCatalogDownloadSettings(settings: CatalogDownloadSettings) {
+  catalogSettingsError.value = null;
+  try {
+    await pluginStore.updateCatalogDownloadSettings(settings);
+  } catch {
+    catalogSettingsError.value = pluginStore.catalogError.value;
+  }
 }
 async function runUpdateCheck(trigger: 'auto' | 'manual') {
   await updaterCheck(trigger);
@@ -187,7 +192,6 @@ function handleSettingsCheck() {
         :collapsed="sidebarCollapsed"
         :plugin-workspace="selectedTool?.source === 'plugin'"
         :theme="theme"
-        :navigation-locked="catalogBatchRunning"
         @select="selectTool"
         @toggle="toggleSidebar"
         @brand="goHome"
@@ -215,8 +219,8 @@ function handleSettingsCheck() {
           <ApplicationManager
             :builtin-tools="builtinTools"
             :store="pluginStore"
+            :batch-controller="catalogBatch"
             @open="selectTool"
-            @batch-running="onCatalogBatchRunning"
           />
         </template>
 
@@ -232,8 +236,16 @@ function handleSettingsCheck() {
         </template>
       </AppShell>
 
+      <PluginInstallProbe
+        v-if="!isPluginAuxiliaryWindow && catalogBatch.probeOperation.value"
+        :key="catalogBatch.probeOperation.value.operationId"
+        :operation="catalogBatch.probeOperation.value"
+        @ready="catalogBatch.handleProbeReady"
+        @failed="catalogBatch.handleProbeFailed"
+      />
+
       <CommandPalette
-        :open="paletteOpen && !catalogBatchRunning"
+        :open="paletteOpen"
         :query="paletteQuery"
         :results="paletteResults"
         @update:open="onPaletteOpen"
@@ -244,10 +256,14 @@ function handleSettingsCheck() {
         v-model:show="settingsOpen"
         :state="updaterState"
         :auto-check="updaterAutoCheck"
+        :catalog-download-settings="pluginStore.catalogDownloadSettings.value"
+        :catalog-download-settings-loading="pluginStore.catalogDownloadSettingsLoading.value"
+        :catalog-download-error="catalogSettingsError"
         @check="handleSettingsCheck"
         @install="updaterInstall"
         @relaunch="updaterRelaunch"
         @update:auto-check="updaterSetAutoCheck"
+        @update:catalog-download-settings="updateCatalogDownloadSettings"
       />
     </n-message-provider>
   </n-config-provider>
