@@ -38,6 +38,8 @@ export function createPluginApi(): PluginApi {
       invoke<CatalogInstallResult>('plugin_complete_catalog_install', { operationId }),
     failCatalogInstall: (operationId) =>
       invoke<PluginOperationSnapshot>('plugin_fail_catalog_install', { operationId }),
+    cancelCatalogInstall: (operationId) =>
+      invoke<PluginOperationSnapshot>('plugin_cancel_catalog_install', { operationId }),
     getOperation: (operationId) =>
       invoke<PluginOperationSnapshot>('plugin_get_operation', { operationId }),
     getLatestOperation: () =>

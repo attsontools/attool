@@ -57,6 +57,30 @@ const catalog: CatalogSnapshot = {
   ]
 };
 
+function catalogOperation(stage: PluginOperationSnapshot['stage']): PluginOperationSnapshot {
+  return {
+    operationId: 'operation-cancel',
+    correlationId: 'correlation-cancel',
+    appId: codec.appId,
+    name: codec.name,
+    version: '1.1.0',
+    publisherId: codec.publisherId,
+    publisherName: codec.publisherName,
+    publisherKeyId: codec.publisherKeyId,
+    entry: codec.entry,
+    windows: {},
+    permissions: codec.permissions,
+    nativeService: null,
+    stage,
+    steps: ['download', stage],
+    downloadedBytes: 64,
+    totalBytes: 128,
+    errorCode: null,
+    message: null,
+    finalAvailableVersion: codec.version
+  };
+}
+
 describe('catalogToolGroup', () => {
   it('places Network in network navigation', () => {
     expect(catalogToolGroup('com.attson.network')).toBe('network');
@@ -95,6 +119,7 @@ function fakeApi(): PluginApi {
     updateCatalogApp: vi.fn(),
     completeCatalogInstall: vi.fn(),
     failCatalogInstall: vi.fn(),
+    cancelCatalogInstall: vi.fn(),
     getOperation: vi.fn(),
     getLatestOperation: vi.fn().mockResolvedValue(null),
     getLatestOperations: vi.fn().mockResolvedValue([]),
@@ -126,6 +151,19 @@ describe('usePluginStore', () => {
     expect(store.catalogDownloadSettings.value).toEqual({
       mode: 'direct', acceleratorUrl: 'https://mirror.example.com/github'
     });
+  });
+
+  it('forwards Catalog cancellation and applies the returned operation state', async () => {
+    const api = fakeApi();
+    const cancelled = catalogOperation('error');
+    cancelled.errorCode = 'PLUGIN_OPERATION_CANCELLED';
+    vi.mocked(api.cancelCatalogInstall).mockResolvedValue(cancelled);
+    const store = usePluginStore(api);
+
+    await store.cancelCatalogInstall(cancelled.operationId);
+
+    expect(api.cancelCatalogInstall).toHaveBeenCalledWith(cancelled.operationId);
+    expect(store.operationForApp(cancelled.appId)).toEqual(cancelled);
   });
 
   it.each([

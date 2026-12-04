@@ -55,7 +55,8 @@ use super::{
     package::{inspect_package, HostEnvironment, InspectedPackage, PackageError},
     remote_install::{
         download_artifact_with_settings, permission_diff, validate_accepted_permissions,
-        validate_package_against_catalog, OperationSnapshot, OperationStage, RemoteInstallError,
+        validate_package_against_catalog, DownloadCancellation, OperationSnapshot, OperationStage,
+        RemoteInstallError,
     },
 };
 
@@ -199,6 +200,7 @@ pub struct PluginRuntime {
     trusted_keys: Arc<HashMap<String, VerifyingKey>>,
     client: reqwest::Client,
     operations: Arc<Mutex<HashMap<String, OperationSnapshot>>>,
+    cancellations: Arc<Mutex<HashMap<String, DownloadCancellation>>>,
     pending: Arc<Mutex<HashMap<String, PendingCatalogInstall>>>,
     frame_sessions: FrameSessionRuntime,
     #[cfg(debug_assertions)]
@@ -214,6 +216,27 @@ struct PendingCatalogInstall {
 enum CatalogOperationMode {
     Install,
     Update,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CatalogCancellationAction {
+    Signal,
+    DiscardPending,
+    Wait,
+    Finished,
+}
+
+fn catalog_cancellation_action(stage: OperationStage) -> CatalogCancellationAction {
+    match stage {
+        OperationStage::Download | OperationStage::Verify | OperationStage::Staging => {
+            CatalogCancellationAction::Signal
+        }
+        OperationStage::HealthCheck => CatalogCancellationAction::DiscardPending,
+        OperationStage::Activate => CatalogCancellationAction::Wait,
+        OperationStage::Complete | OperationStage::RolledBack | OperationStage::Error => {
+            CatalogCancellationAction::Finished
+        }
+    }
 }
 
 impl CatalogOperationMode {
@@ -249,6 +272,7 @@ impl PluginRuntime {
                 .build()
                 .map_err(|error| format!("cannot create plugin download client: {error}"))?,
             operations: Arc::new(Mutex::new(HashMap::new())),
+            cancellations: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             frame_sessions: FrameSessionRuntime::default(),
             #[cfg(debug_assertions)]
@@ -565,6 +589,17 @@ impl PluginRuntime {
             .find(|installed| installed.app_id == plan.app_id)
             .map(|installed| installed.version);
         self.reserve_operation(snapshot.clone())?;
+        let cancellation = DownloadCancellation::default();
+        self.cancellations
+            .lock()
+            .map_err(|_| {
+                PluginCommandError::with_correlation(
+                    "PLUGIN_OPERATION_LOCK_FAILED",
+                    "Plugin operation lock failed",
+                    &correlation_id,
+                )
+            })?
+            .insert(operation_id.clone(), cancellation.clone());
         let _ = app.emit("plugin://operation-state", snapshot);
 
         let download_path = self
@@ -590,6 +625,7 @@ impl PluginRuntime {
             &plan.artifact,
             &download_path,
             &download_settings,
+            cancellation.clone(),
             move |downloaded| {
                 if downloaded != total_bytes && last_progress.elapsed() < Duration::from_millis(150)
                 {
@@ -610,6 +646,15 @@ impl PluginRuntime {
         {
             self.remove_download(&operation_id);
             return Err(self.fail_operation(app, &operation_id, error.code, error.message));
+        }
+        if cancellation.is_cancelled() {
+            self.remove_download(&operation_id);
+            return Err(self.fail_operation(
+                app,
+                &operation_id,
+                "PLUGIN_OPERATION_CANCELLED",
+                "Plugin operation was cancelled",
+            ));
         }
 
         if let Err(error) = self.update_operation(app, &operation_id, |state| {
@@ -649,6 +694,17 @@ impl PluginRuntime {
                 return Err(self.fail_operation(app, &operation_id, &error.code, error.message));
             }
         };
+        if cancellation.is_cancelled() {
+            if let Ok(store) = self.store.lock() {
+                store.discard_prepared(prepared);
+            }
+            return Err(self.fail_operation(
+                app,
+                &operation_id,
+                "PLUGIN_OPERATION_CANCELLED",
+                "Plugin operation was cancelled",
+            ));
+        }
 
         if let Err(error) = self.update_operation(app, &operation_id, |state| {
             state.advance_to(OperationStage::Staging)?;
@@ -703,6 +759,14 @@ impl PluginRuntime {
                 ));
             }
         }
+        if cancellation.is_cancelled() {
+            self.cancel_pending_operation(&operation_id, app)?;
+            return Err(PluginCommandError::with_correlation(
+                "PLUGIN_OPERATION_CANCELLED",
+                operation_error_message("PLUGIN_OPERATION_CANCELLED"),
+                &correlation_id,
+            ));
+        }
         if let Err(error) = self.update_operation(app, &operation_id, |state| {
             state.advance_to(OperationStage::HealthCheck)
         }) {
@@ -721,6 +785,7 @@ impl PluginRuntime {
             }
             return Err(self.fail_operation(app, &operation_id, &error.code, error.message));
         }
+        self.remove_cancellation(&operation_id);
         self.operation(&operation_id)
     }
 
@@ -823,6 +888,76 @@ impl PluginRuntime {
         operation_id: &str,
         app: &AppHandle,
     ) -> Result<OperationSnapshot, PluginCommandError> {
+        self.discard_pending_operation(
+            operation_id,
+            app,
+            "PLUGIN_HEALTH_CHECK_FAILED",
+            "Plugin did not complete the isolated Host API handshake",
+        )
+    }
+
+    fn cancel_catalog_operation(
+        &self,
+        operation_id: &str,
+        app: &AppHandle,
+    ) -> Result<OperationSnapshot, PluginCommandError> {
+        let operation = self.operation(operation_id)?;
+        match catalog_cancellation_action(operation.stage) {
+            CatalogCancellationAction::Signal => {
+                let cancellation = self
+                    .cancellations
+                    .lock()
+                    .map_err(|_| {
+                        PluginCommandError::with_correlation(
+                            "PLUGIN_OPERATION_LOCK_FAILED",
+                            "Plugin operation lock failed",
+                            &operation.correlation_id,
+                        )
+                    })?
+                    .get(operation_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        PluginCommandError::with_correlation(
+                            "PLUGIN_OPERATION_NOT_CANCELLABLE",
+                            "Plugin operation is already finishing",
+                            &operation.correlation_id,
+                        )
+                    })?;
+                cancellation.cancel();
+                Ok(operation)
+            }
+            CatalogCancellationAction::DiscardPending => {
+                self.cancel_pending_operation(operation_id, app)
+            }
+            CatalogCancellationAction::Wait => Err(PluginCommandError::with_correlation(
+                "PLUGIN_OPERATION_NOT_CANCELLABLE",
+                "Plugin activation is already finishing safely",
+                &operation.correlation_id,
+            )),
+            CatalogCancellationAction::Finished => Ok(operation),
+        }
+    }
+
+    fn cancel_pending_operation(
+        &self,
+        operation_id: &str,
+        app: &AppHandle,
+    ) -> Result<OperationSnapshot, PluginCommandError> {
+        self.discard_pending_operation(
+            operation_id,
+            app,
+            "PLUGIN_OPERATION_CANCELLED",
+            "Plugin operation was cancelled",
+        )
+    }
+
+    fn discard_pending_operation(
+        &self,
+        operation_id: &str,
+        app: &AppHandle,
+        code: &str,
+        message: &str,
+    ) -> Result<OperationSnapshot, PluginCommandError> {
         let correlation_id = self.operation(operation_id)?.correlation_id;
         let mut pending_operations = self.pending.lock().map_err(|_| {
             PluginCommandError::with_correlation(
@@ -864,12 +999,7 @@ impl PluginRuntime {
         drop(pending_operations);
         store.discard_prepared(pending.prepared);
         drop(store);
-        self.fail_operation(
-            app,
-            operation_id,
-            "PLUGIN_HEALTH_CHECK_FAILED",
-            "Plugin did not complete the isolated Host API handshake",
-        );
+        self.fail_operation(app, operation_id, code, message);
         self.operation(operation_id)
     }
 
@@ -1025,6 +1155,7 @@ impl PluginRuntime {
         }) {
             eprintln!("cannot update failed plugin operation: {error:?}");
         }
+        self.remove_cancellation(operation_id);
         if let Some(previous) = previous.filter(|state| {
             !matches!(
                 state.stage,
@@ -1060,6 +1191,12 @@ impl PluginRuntime {
     fn remove_download(&self, operation_id: &str) {
         if let Ok(store) = self.store.lock() {
             store.remove_catalog_download(operation_id);
+        }
+    }
+
+    fn remove_cancellation(&self, operation_id: &str) {
+        if let Ok(mut cancellations) = self.cancellations.lock() {
+            cancellations.remove(operation_id);
         }
     }
 
@@ -1130,6 +1267,7 @@ fn operation_error_message(code: &str) -> &'static str {
         "PLUGIN_DOWNLOAD_HASH_MISMATCH" => "Downloaded application integrity check failed",
         "PLUGIN_CATALOG_MANIFEST_MISMATCH" => "Application package does not match the Catalog",
         "PLUGIN_HEALTH_CHECK_FAILED" => "Application health check failed",
+        "PLUGIN_OPERATION_CANCELLED" => "Application operation was cancelled",
         "PLUGIN_ACTIVATION_FAILED" | "PLUGIN_ACTIVATION_CLEANUP_FAILED" => {
             "Application activation failed"
         }
@@ -1737,6 +1875,20 @@ pub async fn plugin_fail_catalog_install(
 }
 
 #[tauri::command]
+pub async fn plugin_cancel_catalog_install(
+    operation_id: String,
+    runtime: State<'_, PluginRuntime>,
+    app: AppHandle,
+) -> Result<OperationSnapshot, PluginCommandError> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.cancel_catalog_operation(&operation_id, &app)
+    })
+    .await
+    .map_err(join_error)?
+}
+
+#[tauri::command]
 pub async fn plugin_get_operation(
     operation_id: String,
     runtime: State<'_, PluginRuntime>,
@@ -1820,8 +1972,8 @@ mod tests {
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     use super::{
-        operation_error_message, CatalogOperationMode, PendingCatalogInstall, PluginRuntime,
-        P0_TEST_PUBLIC_KEY,
+        catalog_cancellation_action, operation_error_message, CatalogCancellationAction,
+        CatalogOperationMode, PendingCatalogInstall, PluginRuntime, P0_TEST_PUBLIC_KEY,
     };
     use crate::plugin::install::PluginStore;
     use crate::plugin::remote_install::{OperationSnapshot, OperationStage};
@@ -1848,6 +2000,40 @@ mod tests {
             error_code: None,
             message: None,
             final_available_version: None,
+        }
+    }
+
+    #[test]
+    fn catalog_cancellation_waits_for_critical_sections_and_is_idempotent_at_terminals() {
+        for stage in [
+            OperationStage::Download,
+            OperationStage::Verify,
+            OperationStage::Staging,
+        ] {
+            assert_eq!(
+                catalog_cancellation_action(stage),
+                CatalogCancellationAction::Signal,
+                "{stage:?}"
+            );
+        }
+        assert_eq!(
+            catalog_cancellation_action(OperationStage::HealthCheck),
+            CatalogCancellationAction::DiscardPending
+        );
+        assert_eq!(
+            catalog_cancellation_action(OperationStage::Activate),
+            CatalogCancellationAction::Wait
+        );
+        for stage in [
+            OperationStage::Complete,
+            OperationStage::RolledBack,
+            OperationStage::Error,
+        ] {
+            assert_eq!(
+                catalog_cancellation_action(stage),
+                CatalogCancellationAction::Finished,
+                "{stage:?}"
+            );
         }
     }
 

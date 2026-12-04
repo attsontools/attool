@@ -181,6 +181,7 @@ export interface PluginApi {
   updateCatalogApp(appId: string, acceptedAddedPermissions: string[]): Promise<PluginOperationSnapshot>;
   completeCatalogInstall(operationId: string): Promise<CatalogInstallResult>;
   failCatalogInstall(operationId: string): Promise<PluginOperationSnapshot>;
+  cancelCatalogInstall(operationId: string): Promise<PluginOperationSnapshot>;
   getOperation(operationId: string): Promise<PluginOperationSnapshot>;
   getLatestOperation(): Promise<PluginOperationSnapshot | null>;
   getLatestOperations(): Promise<PluginOperationSnapshot[]>;

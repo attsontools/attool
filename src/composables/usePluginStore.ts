@@ -344,6 +344,17 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     }
   }
 
+  async function cancelCatalogInstall(operationId: string) {
+    try {
+      const next = await api.cancelCatalogInstall(operationId);
+      applyOperation(next);
+      return next;
+    } catch (reason) {
+      error.value = commandError(reason);
+      throw reason;
+    }
+  }
+
   async function getOperation(operationId: string) {
     const next = await api.getOperation(operationId);
     applyOperation(next);
@@ -412,6 +423,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     updateCatalog,
     completeCatalogInstall,
     failCatalogInstall,
+    cancelCatalogInstall,
     getOperation,
     replaceInstalled,
     refreshCatalog,
