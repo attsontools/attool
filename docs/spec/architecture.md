@@ -190,7 +190,7 @@ export function useTheme(
 ### `src/components/plugins/`
 
 - `ApplicationManager.vue` 展示 Catalog 应用、已安装应用和操作记录，并驱动远程安装、升级、停启与卸载。
-- `PluginFrame.vue` 建立隔离 iframe 与 Host API session；带 `nativeService` 的应用先连接 supervisor，再通过 `plugin_native_service_request` 转发请求和 `plugin://native-service-event` 接收事件。
+- `PluginFrame.vue` 建立隔离 iframe 与 Host API session；带 `nativeService` 的应用先连接 supervisor，再通过 `plugin_native_service_request` 转发请求和 `plugin://native-service-event` 接收事件。frame server 在应用脚本前注入宿主管理的启动错误监听器，资源、脚本、未处理 Promise 与动态模块预加载失败继续触发启动回滚；WebKit/Chromium 的两条标准 `ResizeObserver` 循环通知属于非致命布局通知，不得撤销资源 session。
 - `pluginHost.ts` 校验 JSON-RPC、权限、超时和消息大小；`pluginProbe.ts` 根据 manifest 选择 Host API 1.x 或 2.x。
 - HTTP 编辑器 UI 与业务逻辑位于 `attsontools/athttp`，宿主不复制其组件或 Store。
 
