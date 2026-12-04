@@ -10,7 +10,7 @@ use tokio::{fs::File, io::AsyncWriteExt};
 
 use super::{
     catalog::{CatalogArtifact, CatalogInstallPlan, CatalogTargetArch, CatalogTargetOs},
-    github_proxy::send_with_fallback_from,
+    github_proxy::{send_with_policy_from, CatalogDownloadSettings},
     package::{AuxiliaryWindow, InspectedPackage, NativeService},
 };
 
@@ -258,10 +258,28 @@ pub fn validate_package_against_catalog(
     })
 }
 
+#[cfg(test)]
 pub async fn download_artifact(
     client: &reqwest::Client,
     artifact: &CatalogArtifact,
     destination: &Path,
+    on_progress: impl FnMut(u64),
+) -> Result<(), RemoteInstallError> {
+    download_artifact_with_settings(
+        client,
+        artifact,
+        destination,
+        &CatalogDownloadSettings::default(),
+        on_progress,
+    )
+    .await
+}
+
+pub async fn download_artifact_with_settings(
+    client: &reqwest::Client,
+    artifact: &CatalogArtifact,
+    destination: &Path,
+    settings: &CatalogDownloadSettings,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(), RemoteInstallError> {
     let result = async {
@@ -284,10 +302,11 @@ pub async fn download_artifact(
         let mut no_progress_attempts = 0;
         for segment in 0..DOWNLOAD_MAX_SEGMENTS {
             let segment_start = downloaded;
-            let response = match send_with_fallback_from(
+            let response = match send_with_policy_from(
                 client,
                 &artifact.url,
                 (downloaded > 0).then_some(downloaded),
+                settings,
             )
             .await
             {

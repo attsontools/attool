@@ -159,6 +159,13 @@ export interface CatalogInstallResult {
   installed: InstalledPlugin;
 }
 
+export type CatalogDownloadMode = 'auto' | 'accelerator' | 'direct';
+
+export interface CatalogDownloadSettings {
+  mode: CatalogDownloadMode;
+  acceleratorUrl: string;
+}
+
 export interface PluginApi {
   inspectPackage(path: string): Promise<InspectedPluginPackage>;
   installPackage(path: string): Promise<InstalledPlugin>;
@@ -168,6 +175,8 @@ export interface PluginApi {
   listHistory(): Promise<PluginHistoryRecord[]>;
   listCatalog(): Promise<CatalogSnapshot | null>;
   refreshCatalog(): Promise<CatalogSnapshot>;
+  getCatalogDownloadSettings(): Promise<CatalogDownloadSettings>;
+  updateCatalogDownloadSettings(settings: CatalogDownloadSettings): Promise<CatalogDownloadSettings>;
   installCatalogApp(appId: string, acceptedPermissions: string[]): Promise<PluginOperationSnapshot>;
   updateCatalogApp(appId: string, acceptedAddedPermissions: string[]): Promise<PluginOperationSnapshot>;
   completeCatalogInstall(operationId: string): Promise<CatalogInstallResult>;

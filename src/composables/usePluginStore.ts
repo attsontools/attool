@@ -4,6 +4,7 @@ import { createPluginApi } from '../components/plugins/pluginApi';
 import { mergeCatalogApps } from '../components/plugins/catalogMerge';
 import { applicationDisplayName } from '../components/plugins/applicationDisplayName';
 import type {
+  CatalogDownloadSettings,
   CatalogSnapshot,
   InstalledPlugin,
   InspectedPluginPackage,
@@ -76,6 +77,11 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   const history = ref<PluginHistoryRecord[]>([]);
   const nativeServiceStatuses = ref<Map<string, NativeServiceStatus>>(new Map());
   const catalog = ref<CatalogSnapshot | null>(null);
+  const catalogDownloadSettings = ref<CatalogDownloadSettings>({
+    mode: 'auto',
+    acceleratorUrl: 'https://gh-proxy.com'
+  });
+  const catalogDownloadSettingsLoading = ref(false);
   const loading = ref(false);
   const catalogLoading = ref(false);
   const catalogRefreshing = ref(false);
@@ -200,6 +206,14 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
       } finally {
         catalogLoading.value = false;
       }
+      catalogDownloadSettingsLoading.value = true;
+      try {
+        catalogDownloadSettings.value = await api.getCatalogDownloadSettings();
+      } catch (reason) {
+        catalogError.value = commandError(reason);
+      } finally {
+        catalogDownloadSettingsLoading.value = false;
+      }
     } catch (reason) {
       error.value = commandError(reason);
     } finally {
@@ -219,6 +233,21 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
       throw reason;
     } finally {
       catalogRefreshing.value = false;
+    }
+  }
+
+  async function updateCatalogDownloadSettings(settings: CatalogDownloadSettings) {
+    catalogDownloadSettingsLoading.value = true;
+    catalogError.value = null;
+    try {
+      const updated = await api.updateCatalogDownloadSettings(settings);
+      catalogDownloadSettings.value = updated;
+      return updated;
+    } catch (reason) {
+      catalogError.value = commandError(reason);
+      throw reason;
+    } finally {
+      catalogDownloadSettingsLoading.value = false;
     }
   }
 
@@ -362,6 +391,8 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     nativeServiceStatuses,
     history,
     catalog,
+    catalogDownloadSettings,
+    catalogDownloadSettingsLoading,
     preview,
     loading,
     catalogLoading,
@@ -384,6 +415,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     getOperation,
     replaceInstalled,
     refreshCatalog,
+    updateCatalogDownloadSettings,
     setEnabled,
     uninstall
   };

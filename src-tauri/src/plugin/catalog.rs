@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::{DateTime, Utc};
@@ -10,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use super::github_proxy::send_with_fallback;
+use super::github_proxy::{send_with_policy, CatalogDownloadMode, CatalogDownloadSettings};
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const CATALOG_BASE_URL: &str =
@@ -312,7 +318,15 @@ impl CatalogCache {
                     root_sequence INTEGER NOT NULL,
                     catalog_sequence INTEGER NOT NULL,
                     accepted_at TEXT NOT NULL
-                );",
+                );
+                CREATE TABLE IF NOT EXISTS catalog_settings (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    download_mode TEXT NOT NULL,
+                    accelerator_url TEXT NOT NULL
+                );
+                INSERT OR IGNORE INTO catalog_settings (
+                    singleton, download_mode, accelerator_url
+                ) VALUES (1, 'auto', 'https://gh-proxy.com');",
             )
             .map_err(|error| {
                 CatalogError::new(
@@ -332,6 +346,41 @@ impl CatalogCache {
         let verified = self.verify_candidate(verifier, &bundle, now)?;
         self.store_verified(bundle, &verified, now)?;
         Ok(verified)
+    }
+
+    pub fn download_settings(&self) -> Result<CatalogDownloadSettings, CatalogError> {
+        let (mode, accelerator_url): (String, String) = self
+            .connection()?
+            .query_row(
+                "SELECT download_mode, accelerator_url
+                 FROM catalog_settings WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(cache_read_error)?;
+        let mode = CatalogDownloadMode::parse(&mode).ok_or_else(|| {
+            CatalogError::new(
+                "CATALOG_CACHE_READ_FAILED",
+                "Catalog download mode in cache is invalid",
+            )
+        })?;
+        CatalogDownloadSettings::new(mode, &accelerator_url)
+            .map_err(|error| CatalogError::new("CATALOG_CACHE_READ_FAILED", error.message))
+    }
+
+    pub fn update_download_settings(
+        &self,
+        settings: &CatalogDownloadSettings,
+    ) -> Result<(), CatalogError> {
+        self.connection()?
+            .execute(
+                "UPDATE catalog_settings
+                 SET download_mode = ?1, accelerator_url = ?2
+                 WHERE singleton = 1",
+                params![settings.mode.as_str(), settings.accelerator_url],
+            )
+            .map_err(cache_write_error)?;
+        Ok(())
     }
 
     fn verify_candidate(
@@ -490,6 +539,7 @@ pub struct CatalogRuntime {
     cache: Arc<CatalogCache>,
     client: reqwest::Client,
     base_url: String,
+    download_settings: Arc<Mutex<CatalogDownloadSettings>>,
 }
 
 impl CatalogRuntime {
@@ -512,12 +562,44 @@ impl CatalogRuntime {
                     format!("Cannot create Catalog client: {error}"),
                 )
             })?;
+        let cache = Arc::new(CatalogCache::open(cache_path)?);
+        let download_settings = cache.download_settings()?;
         Ok(Self {
             verifier,
-            cache: Arc::new(CatalogCache::open(cache_path)?),
+            cache,
             client,
             base_url: CATALOG_BASE_URL.to_string(),
+            download_settings: Arc::new(Mutex::new(download_settings)),
         })
+    }
+
+    pub fn download_settings(&self) -> Result<CatalogDownloadSettings, CatalogError> {
+        self.download_settings
+            .lock()
+            .map(|settings| settings.clone())
+            .map_err(|_| {
+                CatalogError::new(
+                    "CATALOG_SETTINGS_LOCK_FAILED",
+                    "Catalog download settings lock failed",
+                )
+            })
+    }
+
+    pub fn update_download_settings(
+        &self,
+        settings: CatalogDownloadSettings,
+    ) -> Result<CatalogDownloadSettings, CatalogError> {
+        let validated = CatalogDownloadSettings::new(settings.mode, &settings.accelerator_url)
+            .map_err(|error| CatalogError::new(error.code, error.message))?;
+        let mut current = self.download_settings.lock().map_err(|_| {
+            CatalogError::new(
+                "CATALOG_SETTINGS_LOCK_FAILED",
+                "Catalog download settings lock failed",
+            )
+        })?;
+        self.cache.update_download_settings(&validated)?;
+        *current = validated.clone();
+        Ok(validated)
     }
 
     pub async fn refresh(&self) -> Result<CatalogSnapshot, CatalogError> {
@@ -531,27 +613,32 @@ impl CatalogRuntime {
         let root_signature_url = format!("{}/root.json.sig", self.base_url);
         let catalog_url = format!("{}/catalog.json", self.base_url);
         let catalog_signature_url = format!("{}/catalog.json.sig", self.base_url);
+        let download_settings = self.download_settings()?;
         let root_json = fetch_text(
             &self.client,
             &root_url,
+            &download_settings,
             METADATA_LIMIT_BYTES,
             "TRUST_ROOT_NETWORK_FAILED",
         );
         let root_signature = fetch_text(
             &self.client,
             &root_signature_url,
+            &download_settings,
             SIGNATURE_LIMIT_BYTES,
             "TRUST_ROOT_NETWORK_FAILED",
         );
         let catalog_json = fetch_text(
             &self.client,
             &catalog_url,
+            &download_settings,
             METADATA_LIMIT_BYTES,
             "CATALOG_NETWORK_FAILED",
         );
         let catalog_signature = fetch_text(
             &self.client,
             &catalog_signature_url,
+            &download_settings,
             SIGNATURE_LIMIT_BYTES,
             "CATALOG_NETWORK_FAILED",
         );
@@ -742,12 +829,13 @@ fn validate_official_artifact_url(
 async fn fetch_text(
     client: &reqwest::Client,
     url: &str,
+    settings: &CatalogDownloadSettings,
     limit: usize,
     code: &'static str,
 ) -> Result<String, CatalogError> {
     use futures_util::StreamExt;
 
-    let response = send_with_fallback(client, url)
+    let response = send_with_policy(client, url, settings)
         .await
         .map_err(|error| CatalogError::new(code, format!("Catalog request failed: {error}")))?;
     if !response.status().is_success() {
@@ -1299,6 +1387,8 @@ mod tests {
     use serde_json::Value;
     use tempfile::tempdir;
 
+    use crate::plugin::github_proxy::{CatalogDownloadMode, CatalogDownloadSettings};
+
     use super::{
         canonicalize, install_plan_from_verified, snapshot_for_target, CatalogBundle, CatalogCache,
         CatalogTargetArch, CatalogTargetOs, CatalogVerifier,
@@ -1309,6 +1399,29 @@ mod tests {
         "6xr/t+I1UvVFB2q7vp2avUQPqX4cF6fqz1oIO/XhfPFuopggAbHWt2UOHXxTF73EWUI8+dcsxk9LZMxnj+pfAg==";
     const CATALOG_SIGNATURE: &str =
         "rPRz4GMQmvhJ0x0J5y+EUxikuRHOSPJ1Q/t3TH1EMOln5XR2ZrbPCkk9uqgn5s7TTW+Cf7RJxYSO9NK69K2vAA==";
+
+    #[test]
+    fn catalog_download_settings_default_and_persist_across_reopen() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("catalog.sqlite3");
+        let cache = CatalogCache::open(database.clone()).unwrap();
+
+        assert_eq!(
+            cache.download_settings().unwrap(),
+            CatalogDownloadSettings::default()
+        );
+
+        let updated = CatalogDownloadSettings::new(
+            CatalogDownloadMode::Accelerator,
+            "https://mirror.example.com/github/",
+        )
+        .unwrap();
+        cache.update_download_settings(&updated).unwrap();
+        drop(cache);
+
+        let reopened = CatalogCache::open(database).unwrap();
+        assert_eq!(reopened.download_settings().unwrap(), updated);
+    }
     const ROOT_JSON: &str = r#"{
       "schemaVersion": 1,
       "sequence": 1,

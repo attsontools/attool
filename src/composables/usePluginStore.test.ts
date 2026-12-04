@@ -87,6 +87,10 @@ function fakeApi(): PluginApi {
     listHistory: vi.fn().mockResolvedValue([]),
     listCatalog: vi.fn().mockResolvedValue({ ...catalog }),
     refreshCatalog: vi.fn().mockResolvedValue({ ...catalog }),
+    getCatalogDownloadSettings: vi.fn().mockResolvedValue({
+      mode: 'auto', acceleratorUrl: 'https://gh-proxy.com'
+    }),
+    updateCatalogDownloadSettings: vi.fn(async (settings) => settings),
     installCatalogApp: vi.fn(),
     updateCatalogApp: vi.fn(),
     completeCatalogInstall: vi.fn(),
@@ -103,6 +107,27 @@ function fakeApi(): PluginApi {
 }
 
 describe('usePluginStore', () => {
+  it('loads and persists Catalog download settings through the host API', async () => {
+    const api = fakeApi();
+    const store = usePluginStore(api);
+    await store.load();
+
+    expect(store.catalogDownloadSettings.value).toEqual({
+      mode: 'auto', acceleratorUrl: 'https://gh-proxy.com'
+    });
+
+    await store.updateCatalogDownloadSettings({
+      mode: 'direct', acceleratorUrl: 'https://mirror.example.com/github'
+    });
+
+    expect(api.updateCatalogDownloadSettings).toHaveBeenCalledWith({
+      mode: 'direct', acceleratorUrl: 'https://mirror.example.com/github'
+    });
+    expect(store.catalogDownloadSettings.value).toEqual({
+      mode: 'direct', acceleratorUrl: 'https://mirror.example.com/github'
+    });
+  });
+
   it.each([
     { installed: true, enabled: true, expected: 'plugin:com.attson.image' },
     { installed: true, enabled: false, expected: null },

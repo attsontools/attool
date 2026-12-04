@@ -260,6 +260,8 @@ pub fn run() {
             plugin::commands::plugin_uninstall,
             plugin::commands::plugin_catalog_refresh,
             plugin::commands::plugin_catalog_list,
+            plugin::commands::plugin_get_catalog_download_settings,
+            plugin::commands::plugin_update_catalog_download_settings,
             plugin::commands::plugin_install_catalog_app,
             plugin::commands::plugin_update_catalog_app,
             plugin::commands::plugin_complete_catalog_install,

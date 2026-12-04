@@ -46,6 +46,7 @@ use super::{
     auxiliary_window::{AuxiliaryWindowError, AuxiliaryWindowRuntime},
     catalog::{CatalogError, CatalogInstallPlan, CatalogRuntime, CatalogSnapshot},
     frame_server::{FrameAssetReader, FrameSessionDescriptor, FrameSessionRuntime},
+    github_proxy::CatalogDownloadSettings,
     http_service::{NativeServiceError, NativeServiceRuntime},
     install::{
         InstallError, InstalledPlugin, PluginAsset, PluginHistoryRecord, PluginStore,
@@ -53,7 +54,7 @@ use super::{
     },
     package::{inspect_package, HostEnvironment, InspectedPackage, PackageError},
     remote_install::{
-        download_artifact, permission_diff, validate_accepted_permissions,
+        download_artifact_with_settings, permission_diff, validate_accepted_permissions,
         validate_package_against_catalog, OperationSnapshot, OperationStage, RemoteInstallError,
     },
 };
@@ -506,10 +507,11 @@ impl PluginRuntime {
         &self,
         plan: CatalogInstallPlan,
         accepted_permissions: Vec<String>,
+        download_settings: CatalogDownloadSettings,
         app: &AppHandle,
     ) -> Result<OperationSnapshot, PluginCommandError> {
         validate_accepted_permissions(&accepted_permissions, &plan.permissions)?;
-        self.start_catalog_operation(plan, app, CatalogOperationMode::Install)
+        self.start_catalog_operation(plan, download_settings, app, CatalogOperationMode::Install)
             .await
     }
 
@@ -517,6 +519,7 @@ impl PluginRuntime {
         &self,
         plan: CatalogInstallPlan,
         accepted_added_permissions: Vec<String>,
+        download_settings: CatalogDownloadSettings,
         app: &AppHandle,
     ) -> Result<OperationSnapshot, PluginCommandError> {
         let current = self
@@ -528,13 +531,14 @@ impl PluginRuntime {
             .validate_upgrade_target(&plan.app_id, &plan.version)?;
         let difference = permission_diff(&current.permissions, &plan.permissions);
         validate_accepted_permissions(&accepted_added_permissions, &difference.added)?;
-        self.start_catalog_operation(plan, app, CatalogOperationMode::Update)
+        self.start_catalog_operation(plan, download_settings, app, CatalogOperationMode::Update)
             .await
     }
 
     async fn start_catalog_operation(
         &self,
         plan: CatalogInstallPlan,
+        download_settings: CatalogDownloadSettings,
         app: &AppHandle,
         mode: CatalogOperationMode,
     ) -> Result<OperationSnapshot, PluginCommandError> {
@@ -581,10 +585,11 @@ impl PluginRuntime {
         let mut last_progress = Instant::now()
             .checked_sub(Duration::from_millis(150))
             .unwrap_or_else(Instant::now);
-        if let Err(error) = download_artifact(
+        if let Err(error) = download_artifact_with_settings(
             &self.client,
             &plan.artifact,
             &download_path,
+            &download_settings,
             move |downloaded| {
                 if downloaded != total_bytes && last_progress.elapsed() < Duration::from_millis(150)
                 {
@@ -1630,6 +1635,23 @@ pub async fn plugin_catalog_list(
 }
 
 #[tauri::command]
+pub fn plugin_get_catalog_download_settings(
+    runtime: State<'_, CatalogRuntime>,
+) -> Result<CatalogDownloadSettings, PluginCommandError> {
+    runtime.download_settings().map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn plugin_update_catalog_download_settings(
+    settings: CatalogDownloadSettings,
+    runtime: State<'_, CatalogRuntime>,
+) -> Result<CatalogDownloadSettings, PluginCommandError> {
+    runtime
+        .update_download_settings(settings)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn plugin_install_catalog_app(
     app_id: String,
     accepted_permissions: Vec<String>,
@@ -1638,8 +1660,9 @@ pub async fn plugin_install_catalog_app(
     app: AppHandle,
 ) -> Result<OperationSnapshot, PluginCommandError> {
     let plan = catalog.install_plan(&app_id).await?;
+    let download_settings = catalog.download_settings()?;
     runtime
-        .start_catalog_install(plan, accepted_permissions, &app)
+        .start_catalog_install(plan, accepted_permissions, download_settings, &app)
         .await
 }
 
@@ -1652,8 +1675,9 @@ pub async fn plugin_update_catalog_app(
     app: AppHandle,
 ) -> Result<OperationSnapshot, PluginCommandError> {
     let plan = catalog.install_plan(&app_id).await?;
+    let download_settings = catalog.download_settings()?;
     runtime
-        .start_catalog_update(plan, accepted_added_permissions, &app)
+        .start_catalog_update(plan, accepted_added_permissions, download_settings, &app)
         .await
 }
 
