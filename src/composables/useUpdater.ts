@@ -70,7 +70,11 @@ function defaultClient(): UpdaterClient {
 
 const UP_TO_DATE_REVERT_MS = 3000;
 
-function snapshotToUiState(snap: UpdateStateSnapshot, trigger: Trigger): UpdaterState {
+function snapshotToUiState(
+  snap: UpdateStateSnapshot,
+  trigger: Trigger,
+  previousAvailable?: UpdaterState['available']
+): UpdaterState {
   const base: UpdaterState = { status: 'idle', trigger };
   const p = snap.phase;
   switch (p.kind) {
@@ -85,13 +89,13 @@ function snapshotToUiState(snap: UpdateStateSnapshot, trigger: Trigger): Updater
     case 'downloading': return {
       ...base,
       status: 'downloading',
-      available: currentAvailable(snap),
+      available: currentAvailable(snap, previousAvailable),
       downloadPercent: p.pct
     };
     case 'verifying': return {
       ...base,
       status: 'verifying',
-      available: currentAvailable(snap)
+      available: currentAvailable(snap, previousAvailable)
     };
     case 'ready': return {
       ...base,
@@ -102,22 +106,24 @@ function snapshotToUiState(snap: UpdateStateSnapshot, trigger: Trigger): Updater
     case 'applying': return {
       ...base,
       status: 'applying',
-      available: currentAvailable(snap)
+      available: currentAvailable(snap, previousAvailable)
     };
     case 'error': return { ...base, status: 'error', error: p.message };
   }
 }
 
-// 后端 Available 在下载时会切换到 Downloading，前端保留 available.version 用作展示；
-// 简单起见没在后端 snapshot 里同时暴露，所以这里如果 phase 不是 available 就返回 undefined。
-function currentAvailable(snap: UpdateStateSnapshot): UpdaterState['available'] {
+// 后端的下载中状态不重复携带 ReleaseInfo，继承上一个 UI 状态中的目标版本。
+function currentAvailable(
+  snap: UpdateStateSnapshot,
+  previousAvailable?: UpdaterState['available']
+): UpdaterState['available'] {
   if (snap.phase.kind === 'available') {
     return { version: snap.phase.info.version, notes: snap.phase.info.notes };
   }
   if (snap.phase.kind === 'ready') {
     return { version: snap.phase.version };
   }
-  return undefined;
+  return previousAvailable;
 }
 
 export function useUpdater(client: UpdaterClient = defaultClient()) {
@@ -130,11 +136,11 @@ export function useUpdater(client: UpdaterClient = defaultClient()) {
     if (unlisten) return;
     try {
       unlisten = await client.onState((snap) => {
-        state.value = snapshotToUiState(snap, currentTrigger);
+        state.value = snapshotToUiState(snap, currentTrigger, state.value.available);
         maybeArmUpToDateRevert();
       });
       const initial = await client.getState();
-      state.value = snapshotToUiState(initial, currentTrigger);
+      state.value = snapshotToUiState(initial, currentTrigger, state.value.available);
     } catch (e) {
       state.value = { status: 'error', trigger: currentTrigger, error: errorMessage(e) };
     }
@@ -155,7 +161,7 @@ export function useUpdater(client: UpdaterClient = defaultClient()) {
     await bind();
     try {
       const snap = await client.check();
-      state.value = snapshotToUiState(snap, trigger);
+      state.value = snapshotToUiState(snap, trigger, state.value.available);
       maybeArmUpToDateRevert();
     } catch (e) {
       state.value = { status: 'error', trigger, error: errorMessage(e) };
@@ -169,7 +175,7 @@ export function useUpdater(client: UpdaterClient = defaultClient()) {
     void bind();
     try {
       const snap = await client.download();
-      state.value = snapshotToUiState(snap, trigger);
+      state.value = snapshotToUiState(snap, trigger, state.value.available);
     } catch (e) {
       state.value = { status: 'error', trigger, available, error: errorMessage(e) };
     }

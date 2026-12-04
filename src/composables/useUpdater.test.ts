@@ -99,6 +99,32 @@ describe('useUpdater', () => {
     expect(state.value.status).toBe('ready');
   });
 
+  it('keeps the available version through download progress events', async () => {
+    const client = makeClient({ update: { version: '0.2.0' } });
+    let emitState: ((snap: UpdateStateSnapshot) => void) | undefined;
+    let finishDownload: ((snap: UpdateStateSnapshot) => void) | undefined;
+    client.onState = vi.fn(async (cb) => {
+      emitState = cb;
+      return () => {};
+    });
+    client.download = vi.fn(() => new Promise<UpdateStateSnapshot>((resolve) => {
+      finishDownload = resolve;
+    }));
+
+    const { state, check, install } = useUpdater(client);
+    await check();
+    const installing = install();
+
+    emitState?.(snap({ kind: 'downloading', pct: 25, downloaded: 25, total: 100 }));
+    expect(state.value.available?.version).toBe('0.2.0');
+
+    emitState?.(snap({ kind: 'verifying' }));
+    expect(state.value.available?.version).toBe('0.2.0');
+
+    finishDownload?.(snap({ kind: 'ready', version: '0.2.0' }));
+    await installing;
+  });
+
   it('install error transitions to error', async () => {
     const { state, check, install } = useUpdater(makeClient({
       update: { version: '0.2.0' },
