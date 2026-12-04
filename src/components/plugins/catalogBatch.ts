@@ -29,7 +29,7 @@ export interface CatalogBatchError {
 }
 
 export type CatalogBatchItemState = CatalogBatchItem & (
-  | { status: 'pending' | 'running' | 'succeeded'; error: null }
+  | { status: 'pending' | 'running' | 'succeeded' | 'cancelled'; error: null }
   | { status: 'failed'; error: CatalogBatchError }
 );
 
@@ -40,6 +40,7 @@ export interface CatalogBatchState {
 
 export type CatalogBatchResult =
   | { status: 'succeeded' }
+  | { status: 'cancelled' }
   | { status: 'failed'; error: CatalogBatchError };
 
 export interface CatalogBatchSummary {
@@ -48,6 +49,7 @@ export interface CatalogBatchSummary {
   running: number;
   succeeded: number;
   failed: number;
+  cancelled: number;
   completed: number;
   skipped: number;
   done: boolean;
@@ -129,21 +131,31 @@ export function finishCatalogBatchItem(
     ...state,
     items: state.items.map((item, index) => {
       if (index !== activeIndex) return item;
-      return result.status === 'succeeded'
-        ? { ...item, status: 'succeeded', error: null }
-        : { ...item, status: 'failed', error: { ...result.error } };
+      if (result.status === 'succeeded') return { ...item, status: 'succeeded', error: null };
+      if (result.status === 'cancelled') return { ...item, status: 'cancelled', error: null };
+      return { ...item, status: 'failed', error: { ...result.error } };
     })
+  };
+}
+
+export function cancelPendingCatalogBatchItems(state: CatalogBatchState): CatalogBatchState {
+  runningItemIndex(state);
+  return {
+    ...state,
+    items: state.items.map((item) => item.status === 'pending'
+      ? { ...item, status: 'cancelled', error: null }
+      : item)
   };
 }
 
 export function summarizeCatalogBatch(state: CatalogBatchState): CatalogBatchSummary {
   runningItemIndex(state);
-  const counts = { pending: 0, running: 0, succeeded: 0, failed: 0 };
+  const counts = { pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0 };
   for (const item of state.items) counts[item.status] += 1;
   return {
     total: state.items.length,
     ...counts,
-    completed: counts.succeeded + counts.failed,
+    completed: counts.succeeded + counts.failed + counts.cancelled,
     skipped: state.skipped.length,
     done: counts.pending === 0 && counts.running === 0
   };

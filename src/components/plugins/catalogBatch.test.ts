@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createCatalogBatchPlan,
   createCatalogBatchState,
+  cancelPendingCatalogBatchItems,
   finishCatalogBatchItem,
   nextCatalogBatchItem,
   startNextCatalogBatchItem,
@@ -197,7 +198,7 @@ describe('CatalogBatchState', () => {
     const initial = initialState();
     expect(initial.items.map((item) => item.status)).toEqual(['pending', 'pending', 'pending']);
     expect(summarizeCatalogBatch(initial)).toEqual({
-      total: 3, pending: 3, running: 0, succeeded: 0, failed: 0, completed: 0,
+      total: 3, pending: 3, running: 0, succeeded: 0, failed: 0, cancelled: 0, completed: 0,
       skipped: 3, done: false
     });
 
@@ -213,7 +214,7 @@ describe('CatalogBatchState', () => {
     const thirdRunning = startNextCatalogBatchItem(secondFinished);
     expect(thirdRunning.items.map((item) => item.status)).toEqual(['succeeded', 'failed', 'running']);
     expect(summarizeCatalogBatch(thirdRunning)).toEqual({
-      total: 3, pending: 0, running: 1, succeeded: 1, failed: 1, completed: 2,
+      total: 3, pending: 0, running: 1, succeeded: 1, failed: 1, cancelled: 0, completed: 2,
       skipped: 3, done: false
     });
     const finished = finishCatalogBatchItem(thirdRunning, { status: 'succeeded' });
@@ -226,7 +227,7 @@ describe('CatalogBatchState', () => {
       ['succeeded', null]
     ]);
     expect(summarizeCatalogBatch(finished)).toEqual({
-      total: 3, pending: 0, running: 0, succeeded: 2, failed: 1, completed: 3,
+      total: 3, pending: 0, running: 0, succeeded: 2, failed: 1, cancelled: 0, completed: 3,
       skipped: 3, done: true
     });
     expect(startNextCatalogBatchItem(finished)).toBe(finished);
@@ -300,14 +301,37 @@ describe('CatalogBatchState', () => {
     const skipped = createCatalogBatchState(createCatalogBatchPlan([apps[3]], 'install', false));
 
     expect(summarizeCatalogBatch(empty)).toEqual({
-      total: 0, pending: 0, running: 0, succeeded: 0, failed: 0, completed: 0,
+      total: 0, pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, completed: 0,
       skipped: 0, done: true
     });
     expect(summarizeCatalogBatch(skipped)).toEqual({
-      total: 0, pending: 0, running: 0, succeeded: 0, failed: 0, completed: 0,
+      total: 0, pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 0, completed: 0,
       skipped: 1, done: true
     });
     expect(startNextCatalogBatchItem(empty)).toBe(empty);
     expect(startNextCatalogBatchItem(skipped)).toBe(skipped);
+  });
+
+  it('cancels queued items while preserving the active item until safe settlement', () => {
+    const running = startNextCatalogBatchItem(createCatalogBatchState(createCatalogBatchPlan([
+      catalogApp('A'), catalogApp('B'), catalogApp('C')
+    ], 'install', false)));
+
+    const cancelled = cancelPendingCatalogBatchItems(running);
+
+    expect(cancelled.items.map((item) => item.status)).toEqual([
+      'running', 'cancelled', 'cancelled'
+    ]);
+    expect(nextCatalogBatchItem(cancelled)).toBeNull();
+    expect(summarizeCatalogBatch(cancelled)).toEqual({
+      total: 3, pending: 0, running: 1, succeeded: 0, failed: 0, cancelled: 2,
+      completed: 2, skipped: 0, done: false
+    });
+
+    const settled = finishCatalogBatchItem(cancelled, { status: 'cancelled' });
+    expect(summarizeCatalogBatch(settled)).toEqual({
+      total: 3, pending: 0, running: 0, succeeded: 0, failed: 0, cancelled: 3,
+      completed: 3, skipped: 0, done: true
+    });
   });
 });
