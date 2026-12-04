@@ -1,21 +1,59 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::{fs::File, io::AsyncWriteExt};
+use tokio::{fs::File, io::AsyncWriteExt, sync::Notify};
 
 use super::{
     catalog::{CatalogArtifact, CatalogInstallPlan, CatalogTargetArch, CatalogTargetOs},
-    github_proxy::send_with_fallback_from,
+    github_proxy::{send_with_policy_from, CatalogDownloadSettings},
     package::{AuxiliaryWindow, InspectedPackage, NativeService},
 };
 
 const DOWNLOAD_NO_PROGRESS_ATTEMPTS: usize = 4;
 const DOWNLOAD_MAX_SEGMENTS: usize = 64;
+
+#[derive(Clone, Default)]
+pub struct DownloadCancellation {
+    inner: Arc<DownloadCancellationInner>,
+}
+
+#[derive(Default)]
+struct DownloadCancellationInner {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl DownloadCancellation {
+    pub fn cancel(&self) {
+        if !self.inner.cancelled.swap(true, Ordering::SeqCst) {
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        let notified = self.inner.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+}
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -258,13 +296,34 @@ pub fn validate_package_against_catalog(
     })
 }
 
+#[cfg(test)]
 pub async fn download_artifact(
     client: &reqwest::Client,
     artifact: &CatalogArtifact,
     destination: &Path,
+    on_progress: impl FnMut(u64),
+) -> Result<(), RemoteInstallError> {
+    download_artifact_with_settings(
+        client,
+        artifact,
+        destination,
+        &CatalogDownloadSettings::default(),
+        DownloadCancellation::default(),
+        on_progress,
+    )
+    .await
+}
+
+pub async fn download_artifact_with_settings(
+    client: &reqwest::Client,
+    artifact: &CatalogArtifact,
+    destination: &Path,
+    settings: &CatalogDownloadSettings,
+    cancellation: DownloadCancellation,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(), RemoteInstallError> {
     let result = async {
+        ensure_not_cancelled(&cancellation)?;
         if let Some(parent) = destination.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|error| {
                 RemoteInstallError::new(
@@ -284,13 +343,16 @@ pub async fn download_artifact(
         let mut no_progress_attempts = 0;
         for segment in 0..DOWNLOAD_MAX_SEGMENTS {
             let segment_start = downloaded;
-            let response = match send_with_fallback_from(
-                client,
-                &artifact.url,
-                (downloaded > 0).then_some(downloaded),
-            )
-            .await
-            {
+            let response = tokio::select! {
+                _ = cancellation.cancelled() => return Err(cancelled_download()),
+                response = send_with_policy_from(
+                    client,
+                    &artifact.url,
+                    (downloaded > 0).then_some(downloaded),
+                    settings,
+                ) => response,
+            };
+            let response = match response {
                 Ok(response) => response,
                 Err(error) => {
                     no_progress_attempts += 1;
@@ -311,7 +373,12 @@ pub async fn download_artifact(
             validate_download_response(&response, downloaded, artifact.size)?;
             let mut stream = response.bytes_stream();
             let mut interrupted = None;
-            while let Some(chunk) = stream.next().await {
+            loop {
+                let next = tokio::select! {
+                    _ = cancellation.cancelled() => return Err(cancelled_download()),
+                    next = stream.next() => next,
+                };
+                let Some(chunk) = next else { break };
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => {
@@ -439,11 +506,27 @@ fn download_interrupted(reason: Option<&str>) -> RemoteInstallError {
     )
 }
 
+fn ensure_not_cancelled(cancellation: &DownloadCancellation) -> Result<(), RemoteInstallError> {
+    if cancellation.is_cancelled() {
+        Err(cancelled_download())
+    } else {
+        Ok(())
+    }
+}
+
+fn cancelled_download() -> RemoteInstallError {
+    RemoteInstallError::new(
+        "PLUGIN_OPERATION_CANCELLED",
+        "Plugin operation was cancelled",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
         collections::{BTreeMap, HashMap},
         io::{Cursor, Write},
+        time::Duration,
     };
 
     use base64::Engine;
@@ -452,12 +535,15 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
+        sync::oneshot,
+        time::timeout,
     };
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     use super::{
-        download_artifact, permission_diff, validate_accepted_permissions,
-        validate_package_against_catalog, OperationSnapshot, OperationStage,
+        download_artifact, download_artifact_with_settings, permission_diff,
+        validate_accepted_permissions, validate_package_against_catalog, DownloadCancellation,
+        OperationSnapshot, OperationStage,
     };
     use crate::plugin::{
         catalog::{CatalogArtifact, CatalogInstallPlan, CatalogTargetArch, CatalogTargetOs},
@@ -483,6 +569,28 @@ mod tests {
                 .await
                 .unwrap();
             stream.write_all(&body).await.unwrap();
+        });
+        format!("http://{address}/codec.atpkg")
+    }
+
+    async fn serve_stalled_body(started: oneshot::Sender<()>, content_length: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _ = started.send(());
+            tokio::time::sleep(Duration::from_secs(30)).await;
         });
         format!("http://{address}/codec.atpkg")
     }
@@ -796,6 +904,41 @@ mod tests {
 
         assert_eq!(tokio::fs::read(destination).await.unwrap(), body);
         assert_eq!(progress.last(), Some(&artifact.size));
+    }
+
+    #[tokio::test]
+    async fn cancels_an_active_download_without_waiting_for_the_next_body_chunk() {
+        let body = b"stalled plugin package".to_vec();
+        let (started_tx, started_rx) = oneshot::channel();
+        let url = serve_stalled_body(started_tx, body.len()).await;
+        let artifact = artifact(url, &body);
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("codec.atpkg");
+        let cancellation = DownloadCancellation::default();
+        let worker_cancellation = cancellation.clone();
+        let worker_destination = destination.clone();
+        let worker = tokio::spawn(async move {
+            download_artifact_with_settings(
+                &reqwest::Client::new(),
+                &artifact,
+                &worker_destination,
+                &crate::plugin::github_proxy::CatalogDownloadSettings::default(),
+                worker_cancellation,
+                |_| {},
+            )
+            .await
+        });
+
+        started_rx.await.unwrap();
+        cancellation.cancel();
+        let error = timeout(Duration::from_secs(1), worker)
+            .await
+            .expect("cancellation must interrupt a stalled response")
+            .unwrap()
+            .expect_err("cancelled download must fail");
+
+        assert_eq!(error.code, "PLUGIN_OPERATION_CANCELLED");
+        assert!(!destination.exists());
     }
 
     #[tokio::test]

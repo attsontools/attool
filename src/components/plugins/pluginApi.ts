@@ -26,6 +26,10 @@ export function createPluginApi(): PluginApi {
     listHistory: () => invoke<PluginHistoryRecord[]>('plugin_list_history'),
     listCatalog: () => invoke<CatalogSnapshot | null>('plugin_catalog_list'),
     refreshCatalog: () => invoke<CatalogSnapshot>('plugin_catalog_refresh'),
+    getCatalogDownloadSettings: () =>
+      invoke('plugin_get_catalog_download_settings'),
+    updateCatalogDownloadSettings: (settings) =>
+      invoke('plugin_update_catalog_download_settings', { settings }),
     installCatalogApp: (appId, acceptedPermissions) =>
       invoke<PluginOperationSnapshot>('plugin_install_catalog_app', { appId, acceptedPermissions }),
     updateCatalogApp: (appId, acceptedAddedPermissions) =>
@@ -34,6 +38,8 @@ export function createPluginApi(): PluginApi {
       invoke<CatalogInstallResult>('plugin_complete_catalog_install', { operationId }),
     failCatalogInstall: (operationId) =>
       invoke<PluginOperationSnapshot>('plugin_fail_catalog_install', { operationId }),
+    cancelCatalogInstall: (operationId) =>
+      invoke<PluginOperationSnapshot>('plugin_cancel_catalog_install', { operationId }),
     getOperation: (operationId) =>
       invoke<PluginOperationSnapshot>('plugin_get_operation', { operationId }),
     getLatestOperation: () =>

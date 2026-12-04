@@ -16,7 +16,8 @@ import {
 } from 'naive-ui';
 
 import type { PluginStoreController } from '../../composables/usePluginStore';
-import type { ManagedCatalogApp, NativeServiceStatus, PluginHistoryRecord, PluginOperationSnapshot } from './types';
+import type { CatalogBatchController } from '../../composables/useCatalogBatchController';
+import type { ManagedCatalogApp, NativeServiceStatus, PluginHistoryRecord } from './types';
 import type { Tool } from '../../types/tool';
 import PluginInstallProbe from './PluginInstallProbe.vue';
 import PluginPermissionConsent from './PluginPermissionConsent.vue';
@@ -29,19 +30,9 @@ import { applicationDisplayName } from './applicationDisplayName';
 import {
   createCatalogBatchPlan,
   createCatalogBatchState,
-  finishCatalogBatchItem,
-  nextCatalogBatchItem,
-  startNextCatalogBatchItem,
   summarizeCatalogBatch,
-  type BatchMode,
-  type CatalogBatchError,
-  type CatalogBatchState
+  type BatchMode
 } from './catalogBatch';
-import {
-  retryCatalogBatchCleanup,
-  settleCatalogBatchOperation,
-  type CatalogBatchCleanup
-} from './catalogBatchSettlement';
 
 type View = 'catalog' | 'installed' | 'history';
 type ManagedApp = {
@@ -62,11 +53,11 @@ type ManagedApp = {
 const props = defineProps<{
   builtinTools: Tool[];
   store: PluginStoreController;
+  batchController: CatalogBatchController;
 }>();
 
 const emit = defineEmits<{
   open: [id: string];
-  batchRunning: [running: boolean];
 }>();
 
 const message = useMessage();
@@ -86,40 +77,26 @@ const deleteData = ref(false);
 const deleteDataConfirmOpen = ref(false);
 const batchMode = ref<BatchMode>('install');
 const batchIncludeUpgrades = ref(false);
-const batchState = ref<CatalogBatchState | null>(null);
 const batchOpen = ref(false);
-const batchRunning = ref(false);
 const acceptedBatchPermissions = ref<Record<string, string[]>>({});
-const batchOperationId = ref<string | null>(null);
-const batchPreviousOperationId = ref<string | null>(null);
-const batchSettling = ref(false);
-const batchCleanup = ref<CatalogBatchCleanup | null>(null);
-
-watch(batchRunning, (running) => emit('batchRunning', running), { flush: 'sync' });
+const catalogCancellingOperationId = ref<string | null>(null);
+const batchState = props.batchController.state;
+const batchRunning = props.batchController.running;
+const batchCancelling = props.batchController.cancelling;
+const batchActiveItem = props.batchController.activeItem;
+const batchOperation = props.batchController.operation;
+const batchSettling = props.batchController.settling;
+const batchCleanup = props.batchController.cleanup;
 
 const batchPlan = computed(() => createCatalogBatchPlan(
   props.store.catalogApps.value, batchMode.value, batchIncludeUpgrades.value
 ));
 const batchDisplayState = computed(() => batchState.value ?? createCatalogBatchState(batchPlan.value));
 const batchSummary = computed(() => summarizeCatalogBatch(batchDisplayState.value));
+const batchDisplayMode = computed(() => batchState.value ? props.batchController.mode.value : batchMode.value);
 const batchPermissionsConfirmed = computed(() => batchPlan.value.items.every((item) =>
   permissionConfirmationComplete(item.permissions, acceptedBatchPermissions.value[item.appId] ?? [])
 ));
-const batchActiveItem = computed(() => batchState.value?.items.find((item) => item.status === 'running') ?? null);
-const batchOperation = computed(() => {
-  const item = batchActiveItem.value;
-  if (!item) return null;
-  const operation = props.store.operationForApp(item.appId);
-  if (!operation) return null;
-  return batchOperationId.value
-    ? operation.operationId === batchOperationId.value ? operation : null
-    : operation.operationId !== batchPreviousOperationId.value ? operation : null;
-});
-const batchProbeOperation = computed(() => {
-  const operation = batchOperation.value;
-  return batchOperationId.value && operation?.stage === 'health-check' && operation.entry && !batchSettling.value && !batchCleanup.value
-    ? operation : null;
-});
 const batchActionsUnavailable = computed(() =>
   batchRunning.value || installing.value || props.store.busyAppIds.value.size > 0 ||
   props.store.catalogLoading.value || props.store.catalogRefreshing.value ||
@@ -199,11 +176,20 @@ const selectedRemoteBusy = computed(() => {
   return props.store.operationIsActive(appId);
 });
 const installProbeOperation = computed(() => {
-  if (batchRunning.value) return batchProbeOperation.value;
+  if (batchRunning.value) return null;
   const operation = selectedOperation.value;
   return operation?.stage === 'health-check' && operation.entry && props.store.operationIsActive(operation.appId)
     ? operation : null;
 });
+const selectedOperationCancellable = computed(() => {
+  const operation = selectedOperation.value;
+  return !batchRunning.value && Boolean(operation) &&
+    ['download', 'verify', 'staging', 'health-check'].includes(operation!.stage) &&
+    props.store.operationIsActive(operation!.appId);
+});
+const catalogCancelling = computed(() =>
+  selectedOperation.value?.operationId === catalogCancellingOperationId.value
+);
 
 function activeOperationForApp(appId: string) {
   return props.store.operationIsActive(appId) ? props.store.operationForApp(appId) : null;
@@ -244,6 +230,14 @@ watchEffect(() => {
     !filteredInstalledApps.value.some((app) => app.key === selectedInstalledKey.value)
   ) {
     selectedInstalledKey.value = filteredInstalledApps.value[0]?.key ?? '';
+  }
+});
+
+watch(selectedOperation, (operation) => {
+  if (!catalogCancellingOperationId.value) return;
+  if (!operation || operation.operationId !== catalogCancellingOperationId.value ||
+      ['complete', 'rolled-back', 'error'].includes(operation.stage)) {
+    catalogCancellingOperationId.value = null;
   }
 });
 
@@ -381,105 +375,39 @@ function requestBatchUpgrade() {
 
 function requestBatch(mode: BatchMode) {
   if (batchActionsUnavailable.value) return;
+  props.batchController.clear();
   batchMode.value = mode;
   batchIncludeUpgrades.value = false;
-  batchState.value = null;
-  batchCleanup.value = null;
   acceptedBatchPermissions.value = {};
   batchOpen.value = true;
 }
 
 async function startBatch() {
   if (batchActionsUnavailable.value || batchState.value || !batchPermissionsConfirmed.value || !batchPlan.value.items.length) return;
-  batchState.value = createCatalogBatchState(batchPlan.value);
-  batchRunning.value = true;
-  await startNextBatchItem();
+  await props.batchController.start(
+    batchPlan.value,
+    acceptedBatchPermissions.value,
+    batchMode.value
+  );
 }
 
-function batchFailure(reason?: unknown, operation?: PluginOperationSnapshot | null): CatalogBatchError {
-  const stable = props.store.error.value;
-  if (stable) return { code: stable.code, message: stable.message };
-  if (operation?.errorCode) return { code: operation.errorCode, message: operation.message ?? '应用操作失败' };
-  return { code: 'PLUGIN_INSTALL_FAILED', message: String(reason ?? '应用操作失败') };
-}
-
-async function startNextBatchItem() {
-  while (batchRunning.value && batchState.value) {
-    const next = nextCatalogBatchItem(batchState.value);
-    if (!next) {
-      if (batchSummary.value.done) batchRunning.value = false;
-      return;
-    }
-    batchState.value = startNextCatalogBatchItem(batchState.value);
-    batchPreviousOperationId.value = props.store.operationForApp(next.appId)?.operationId ?? null;
-    batchOperationId.value = null;
-    try {
-      const operation = next.action === 'update'
-        ? await props.store.updateCatalog(next.appId, [...(acceptedBatchPermissions.value[next.appId] ?? [])])
-        : await props.store.installCatalog(next.appId, [...(acceptedBatchPermissions.value[next.appId] ?? [])]);
-      batchOperationId.value = operation.operationId;
-      if (operation.stage !== 'complete' && operation.stage !== 'error' && operation.stage !== 'rolled-back') return;
-      batchState.value = finishCatalogBatchItem(batchState.value, operation.stage === 'complete'
-        ? { status: 'succeeded' }
-        : { status: 'failed', error: batchFailure(undefined, operation) });
-    } catch (reason) {
-      batchState.value = finishCatalogBatchItem(batchState.value, { status: 'failed', error: batchFailure(reason) });
-    }
-    batchOperationId.value = null;
-  }
-}
-
-async function handleBatchProbeReady() {
-  await settleBatchProbe(true);
-}
-
-async function handleBatchProbeFailed() {
-  await settleBatchProbe(false);
-}
-
-const batchSettlementOptions = {
-  complete: (operationId: string) => props.store.completeCatalogInstall(operationId),
-  getOperation: (operationId: string) => props.store.getOperation(operationId),
-  cleanup: async (operationId: string): Promise<CatalogBatchError> => {
-    const failed = await props.store.failCatalogInstall(operationId);
-    if (!['error', 'rolled-back', 'complete'].includes(failed.stage)) {
-      throw { code: 'PLUGIN_CLEANUP_INCOMPLETE', message: '操作仍在执行，请重试清理' };
-    }
-    return {
-      code: failed.errorCode ?? 'PLUGIN_HEALTH_CHECK_FAILED',
-      message: failed.message ?? '应用健康检查失败'
-    };
-  },
-  error: (reason: unknown) => batchFailure(reason)
-};
-
-async function settleBatchProbe(ready: boolean) {
-  const operation = batchProbeOperation.value;
-  if (!batchRunning.value || !batchState.value || !operation || batchSettling.value || batchCleanup.value) return;
-  batchSettling.value = true;
+async function cancelSelectedCatalogOperation() {
+  const operation = selectedOperation.value;
+  if (!operation || !selectedOperationCancellable.value || catalogCancelling.value) return;
+  catalogCancellingOperationId.value = operation.operationId;
   try {
-    const result = await settleCatalogBatchOperation(batchState.value, operation.operationId, ready, batchSettlementOptions);
-    batchState.value = result.state;
-    batchCleanup.value = result.cleanup;
-    if (!result.cleanup) batchOperationId.value = null;
-  } finally {
-    batchSettling.value = false;
+    await props.store.cancelCatalogInstall(operation.operationId);
+  } catch {
+    catalogCancellingOperationId.value = null;
   }
-  if (!batchCleanup.value) await startNextBatchItem();
 }
 
-async function retryBatchCleanup() {
-  if (!batchRunning.value || !batchState.value || !batchCleanup.value || batchSettling.value) return;
-  batchSettling.value = true;
-  try {
-    const result = await retryCatalogBatchCleanup(batchState.value, batchCleanup.value, batchSettlementOptions);
-    batchState.value = result.state;
-    batchCleanup.value = result.cleanup;
-    if (!result.cleanup) batchOperationId.value = null;
-  } finally {
-    batchSettling.value = false;
-  }
-  if (!batchCleanup.value) await startNextBatchItem();
+function openBatchProgress() {
+  batchOpen.value = true;
+}
+
+function closeBatchModal() {
+  batchOpen.value = false;
 }
 
 function openCatalogApp() {
@@ -624,6 +552,9 @@ function formatBytes(bytes: number) {
         :placeholder="view === 'catalog' ? '搜索应用目录' : '搜索已安装应用'"
       />
       <div v-if="view === 'catalog'" class="catalog-actions">
+        <n-button v-if="batchState" size="small" type="primary" secondary @click="openBatchProgress">
+          查看进度
+        </n-button>
         <n-button size="small" secondary :disabled="batchActionsUnavailable || !catalog" @click="requestBatchInstall">一键安装</n-button>
         <n-button size="small" secondary :disabled="batchActionsUnavailable || !catalog" @click="requestBatchUpgrade">一键升级</n-button>
       </div>
@@ -762,6 +693,16 @@ function formatBytes(bytes: number) {
               <strong>{{ selectedOperation.errorCode }}</strong> · {{ selectedOperation.message }}
               <span class="correlation">{{ selectedOperation.correlationId }}</span>
             </n-alert>
+            <div v-if="selectedOperationCancellable" class="operation-actions">
+              <n-button
+                size="small"
+                secondary
+                type="error"
+                :loading="catalogCancelling"
+                :disabled="catalogCancelling"
+                @click="cancelSelectedCatalogOperation"
+              >{{ catalogCancelling ? '正在安全取消' : catalogOperationMode === 'update' ? '取消升级' : '取消安装' }}</n-button>
+            </div>
           </section>
 
           <div class="actions">
@@ -926,18 +867,18 @@ function formatBytes(bytes: number) {
       v-if="installProbeOperation"
       :key="installProbeOperation.operationId"
       :operation="installProbeOperation"
-      @ready="batchRunning ? handleBatchProbeReady() : completeCatalogInstall()"
-      @failed="batchRunning ? handleBatchProbeFailed() : failCatalogInstall()"
+      @ready="completeCatalogInstall"
+      @failed="failCatalogInstall"
     />
 
     <n-modal
       v-model:show="batchOpen"
       preset="card"
-      :title="batchMode === 'install' ? '一键安装官方应用' : '一键升级官方应用'"
+      :title="batchDisplayMode === 'install' ? '一键安装官方应用' : '一键升级官方应用'"
       class="install-modal"
-      :mask-closable="!batchRunning"
-      :close-on-esc="!batchRunning"
-      :closable="!batchRunning"
+      :mask-closable="true"
+      :close-on-esc="true"
+      :closable="true"
     >
       <div class="batch-overview">
         <n-checkbox v-if="batchMode === 'install' && !batchState" v-model:checked="batchIncludeUpgrades">
@@ -945,13 +886,13 @@ function formatBytes(bytes: number) {
         </n-checkbox>
         <p v-if="!batchState">按列表顺序逐个执行，单个应用失败后继续处理其余应用。</p>
         <template v-else>
-          <strong>{{ batchRunning ? `已处理 ${batchSummary.completed} / ${batchSummary.total}` : '批量操作完成' }}</strong>
+          <strong>{{ batchRunning ? batchCancelling ? '正在安全结束批次' : `已处理 ${batchSummary.completed} / ${batchSummary.total}` : '批量操作完成' }}</strong>
           <n-progress type="line" color="var(--accent)" :show-indicator="false" :percentage="batchSummary.total ? Math.round(batchSummary.completed / batchSummary.total * 100) : 100" />
-          <p aria-live="polite">成功 {{ batchSummary.succeeded }} · 失败 {{ batchSummary.failed }} · 跳过 {{ batchSummary.skipped }}</p>
+          <p aria-live="polite">成功 {{ batchSummary.succeeded }} · 失败 {{ batchSummary.failed }} · 已取消 {{ batchSummary.cancelled }} · 跳过 {{ batchSummary.skipped }}</p>
         </template>
         <div v-if="batchRunning && batchActiveItem" class="batch-current" role="status">
           <strong>{{ batchActiveItem.name }}</strong>
-          <span>{{ batchCleanup ? '等待清理完成' : batchOperation ? operationStageLabel(batchOperation.stage) : '正在开始' }}</span>
+          <span>{{ batchCleanup ? '等待清理完成' : batchCancelling ? '正在等待安全取消' : batchOperation ? operationStageLabel(batchOperation.stage) : '正在开始' }}</span>
           <span v-if="batchOperation?.stage === 'download'" class="mono">
             {{ formatBytes(batchOperation.downloadedBytes) }} / {{ formatBytes(batchOperation.totalBytes) }}
           </span>
@@ -959,7 +900,7 @@ function formatBytes(bytes: number) {
         <n-alert v-if="batchCleanup" type="error" :bordered="false" role="alert">
           <strong class="mono">{{ batchCleanup.error.code }}</strong> · {{ batchCleanup.error.message }}
           <p>清理尚未完成，批量操作已暂停。请重试清理后继续。</p>
-          <n-button size="small" :loading="batchSettling" :disabled="batchSettling" @click="retryBatchCleanup">重试清理</n-button>
+          <n-button size="small" :loading="batchSettling" :disabled="batchSettling" @click="batchController.retryCleanup">重试清理</n-button>
         </n-alert>
       </div>
       <div class="batch-list">
@@ -967,8 +908,8 @@ function formatBytes(bytes: number) {
         <section v-for="item in batchDisplayState.items" :key="item.appId" class="batch-item">
           <div class="batch-item-heading">
             <strong>{{ item.name }}</strong>
-            <n-tag v-if="batchState" size="small" :bordered="false" :type="item.status === 'failed' ? 'error' : item.status === 'succeeded' ? 'success' : 'default'">
-              {{ { pending: '等待中', running: '处理中', succeeded: '成功', failed: '失败' }[item.status] }}
+            <n-tag v-if="batchState" size="small" :bordered="false" :type="item.status === 'failed' ? 'error' : item.status === 'succeeded' ? 'success' : item.status === 'cancelled' ? 'warning' : 'default'">
+              {{ { pending: '等待中', running: '处理中', succeeded: '成功', failed: '失败', cancelled: '已取消' }[item.status] }}
             </n-tag>
             <span v-else>{{ actionLabel(item.action) }}</span>
           </div>
@@ -992,14 +933,21 @@ function formatBytes(bytes: number) {
       </div>
       <template #footer>
         <div class="modal-actions">
-          <n-button :disabled="batchRunning" @click="batchOpen = false">{{ batchState ? '关闭' : '取消' }}</n-button>
+          <n-button @click="closeBatchModal">{{ batchRunning ? '后台运行' : batchState ? '关闭' : '取消' }}</n-button>
           <n-button
-            v-if="!batchState || batchRunning"
+            v-if="batchRunning"
+            secondary
+            type="error"
+            :loading="batchCancelling"
+            :disabled="batchCancelling"
+            @click="batchController.cancel"
+          >{{ batchCancelling ? '正在安全结束' : '取消批次' }}</n-button>
+          <n-button
+            v-else-if="!batchState"
             type="primary"
             :disabled="batchActionsUnavailable || !batchPermissionsConfirmed || !batchPlan.items.length"
-            :loading="batchRunning"
             @click="startBatch"
-          >{{ batchRunning ? '正在执行' : `确认并开始 (${batchPlan.items.length})` }}</n-button>
+          >确认并开始 ({{ batchPlan.items.length }})</n-button>
         </div>
       </template>
     </n-modal>
@@ -1064,6 +1012,14 @@ function formatBytes(bytes: number) {
           <n-button :disabled="batchRunning" @click="catalogInstallOpen = false">
             {{ selectedRemoteBusy ? '收起到后台' : '取消' }}
           </n-button>
+          <n-button
+            v-if="selectedOperationCancellable"
+            secondary
+            type="error"
+            :loading="catalogCancelling"
+            :disabled="catalogCancelling"
+            @click="cancelSelectedCatalogOperation"
+          >{{ catalogCancelling ? '正在安全取消' : catalogOperationMode === 'update' ? '取消升级' : '取消安装' }}</n-button>
           <n-button
             type="primary"
             :disabled="batchRunning || !catalogPermissionsConfirmed || selectedRemoteBusy"
@@ -1194,6 +1150,7 @@ function formatBytes(bytes: number) {
 .operation-state { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-elev-2); color: var(--text-muted); font-size: var(--fs-xxs); }
 .operation-state > div { display: flex; justify-content: space-between; gap: 12px; }
 .operation-state strong { color: var(--text); }
+.operation-state .operation-actions { justify-content: flex-end; }
 .modal-operation { margin-top: 16px; }
 .actions { margin-top: 20px; }
 .state-box { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-muted); }

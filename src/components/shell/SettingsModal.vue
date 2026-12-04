@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { NModal, NButton } from 'naive-ui';
+import { computed, onMounted, ref, watch } from 'vue';
+import { NAlert, NButton, NInput, NModal, NSelect } from 'naive-ui';
 import { getVersion } from '@tauri-apps/api/app';
 import type { UpdaterState } from '../../composables/useUpdater';
+import type {
+  CatalogDownloadMode,
+  CatalogDownloadSettings,
+  PluginCommandError
+} from '../plugins/types';
 
 const props = defineProps<{
   show: boolean;
   state: UpdaterState;
   autoCheck: boolean;
+  catalogDownloadSettings: CatalogDownloadSettings;
+  catalogDownloadSettingsLoading: boolean;
+  catalogDownloadError: PluginCommandError | null;
 }>();
 
 const emit = defineEmits<{
@@ -16,9 +24,37 @@ const emit = defineEmits<{
   install: [];
   relaunch: [];
   'update:autoCheck': [v: boolean];
+  'update:catalogDownloadSettings': [settings: CatalogDownloadSettings];
 }>();
 
 const currentVersion = ref<string>('');
+const catalogMode = ref<CatalogDownloadMode>('auto');
+const acceleratorUrl = ref('');
+const catalogModeOptions = [
+  { label: '自动（直连优先）', value: 'auto' },
+  { label: '始终加速', value: 'accelerator' },
+  { label: '关闭加速', value: 'direct' }
+] satisfies Array<{ label: string; value: CatalogDownloadMode }>;
+
+function resetCatalogDownloadDraft() {
+  catalogMode.value = props.catalogDownloadSettings.mode;
+  acceleratorUrl.value = props.catalogDownloadSettings.acceleratorUrl;
+}
+
+watch(() => props.show, (show) => {
+  if (show) resetCatalogDownloadDraft();
+});
+
+watch(() => props.catalogDownloadSettings, () => {
+  if (props.show) resetCatalogDownloadDraft();
+}, { deep: true });
+
+function saveCatalogDownloadSettings() {
+  emit('update:catalogDownloadSettings', {
+    mode: catalogMode.value,
+    acceleratorUrl: acceleratorUrl.value.trim()
+  });
+}
 
 onMounted(async () => {
   try {
@@ -113,11 +149,43 @@ const showProxy = computed({
         <span>启动时自动检查更新</span>
       </label>
     </section>
+    <section class="block catalog-download-block">
+      <h3>GitHub 下载</h3>
+      <label class="field">
+        <span>下载方式</span>
+        <n-select
+          v-model:value="catalogMode"
+          :options="catalogModeOptions"
+          :disabled="catalogDownloadSettingsLoading"
+        />
+      </label>
+      <label class="field">
+        <span>加速地址</span>
+        <n-input
+          v-model:value="acceleratorUrl"
+          :disabled="catalogDownloadSettingsLoading"
+          placeholder="https://gh-proxy.com"
+        />
+      </label>
+      <n-alert v-if="catalogDownloadError" type="error" :bordered="false">
+        <strong class="mono">{{ catalogDownloadError.code }}</strong>
+        · {{ catalogDownloadError.message }}
+      </n-alert>
+      <div class="actions">
+        <n-button
+          type="primary"
+          :loading="catalogDownloadSettingsLoading"
+          :disabled="catalogDownloadSettingsLoading || !acceleratorUrl.trim()"
+          @click="saveCatalogDownloadSettings"
+        >保存下载设置</n-button>
+      </div>
+    </section>
   </n-modal>
 </template>
 
 <style scoped>
 .block { display: grid; gap: 10px; }
+.block + .block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
 .block h3 {
   margin: 0 0 6px;
   font-size: var(--fs-xxs);
@@ -155,6 +223,9 @@ const showProxy = computed({
   padding-top: 6px;
 }
 .toggle-row input { cursor: pointer; }
+.field { display: grid; gap: 7px; color: var(--text-muted); font-size: var(--fs-sm); }
+.field :deep(.n-input), .field :deep(.n-base-selection) { width: 100%; }
+.catalog-download-block { min-width: 0; }
 
 .error-block {
   display: grid;
