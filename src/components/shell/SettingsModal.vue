@@ -33,12 +33,22 @@ const latestText = computed(() => {
     case 'idle': return '未检查';
     case 'checking': return '检查中...';
     case 'up-to-date': return '已是最新版本';
-    case 'available': return `v${props.state.available?.version ?? ''}`;
-    case 'downloading': return `下载中 ${props.state.downloadPercent ?? 0}%`;
-    case 'ready': return '已下载，待重启';
+    case 'available':
+    case 'downloading':
+    case 'verifying':
+    case 'ready':
+    case 'applying':
+      return props.state.available?.version ? `v${props.state.available.version}` : '未知';
     case 'error': return '检查失败';
   }
 });
+
+const updateBusy = computed(() => (
+  props.state.status === 'downloading'
+  || props.state.status === 'verifying'
+  || props.state.status === 'ready'
+  || props.state.status === 'applying'
+));
 
 const showProxy = computed({
   get: () => props.show,
@@ -63,7 +73,11 @@ const showProxy = computed({
         <pre class="err-msg mono">{{ state.error }}</pre>
       </div>
       <div class="actions">
-        <n-button :loading="state.status === 'checking'" @click="emit('check')">立即检查更新</n-button>
+        <n-button
+          :loading="state.status === 'checking'"
+          :disabled="updateBusy"
+          @click="emit('check')"
+        >立即检查更新</n-button>
         <n-button
           v-if="state.status === 'available'"
           type="primary"
@@ -75,10 +89,20 @@ const showProxy = computed({
           disabled
         >下载中 {{ state.downloadPercent ?? 0 }}%</n-button>
         <n-button
+          v-else-if="state.status === 'verifying'"
+          :loading="true"
+          disabled
+        >正在验证</n-button>
+        <n-button
           v-else-if="state.status === 'ready'"
           type="primary"
           @click="emit('relaunch')"
         >立即重启</n-button>
+        <n-button
+          v-else-if="state.status === 'applying'"
+          :loading="true"
+          disabled
+        >正在安装</n-button>
       </div>
       <label class="toggle-row">
         <input
@@ -114,7 +138,13 @@ const showProxy = computed({
 .row .val { color: var(--text); }
 .row .val.mono { font-family: var(--font-mono); }
 
-.actions { padding-top: 4px; }
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
 
 .toggle-row {
   display: flex;
