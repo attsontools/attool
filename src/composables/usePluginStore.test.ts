@@ -231,7 +231,7 @@ describe('usePluginStore', () => {
   it('groups enabled download plugins under download navigation', async () => {
     const api = fakeApi();
     vi.mocked(api.listInstalled).mockResolvedValue([
-      { ...codec, appId: 'com.attson.aria2', name: 'Aria2 下载' },
+      { ...codec, appId: 'com.attson.aria2', name: '下载工具' },
       { ...codec, appId: 'com.attson.video', name: '视频链接抽取' }
     ]);
     const store = usePluginStore(api);
@@ -242,6 +242,10 @@ describe('usePluginStore', () => {
       'download',
       'download'
     ]);
+    expect(store.navigationTools.value[0]).toMatchObject({
+      id: 'plugin:com.attson.aria2',
+      name: '下载工具'
+    });
   });
 
   it('groups enabled editing plugins under edit navigation', async () => {
