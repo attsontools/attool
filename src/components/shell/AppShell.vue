@@ -8,6 +8,7 @@ defineProps<{
   collapsed: boolean;
   pluginWorkspace?: boolean;
   theme: 'dark' | 'light';
+  navigationLocked?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -27,6 +28,7 @@ const emit = defineEmits<{
       :active-id="activeId"
       :collapsed="collapsed"
       :theme="theme"
+      :navigation-locked="navigationLocked"
       @select="(id) => emit('select', id)"
       @toggle="emit('toggle')"
       @brand="emit('brand')"

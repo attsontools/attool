@@ -1974,6 +1974,8 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
         | "data.collections.requests.delete"
         | "data.openapi.import" => Ok("host.http.data"),
         "download.defaultDirectory"
+        | "download.settings.get"
+        | "download.settings.update"
         | "download.tasks.list"
         | "download.tasks.start"
         | "download.tasks.cancel"
@@ -3256,6 +3258,8 @@ mod tests {
     fn maps_only_declared_download_service_methods_to_permissions() {
         for method in [
             "download.defaultDirectory",
+            "download.settings.get",
+            "download.settings.update",
             "download.tasks.list",
             "download.tasks.start",
             "download.tasks.cancel",
@@ -3266,6 +3270,8 @@ mod tests {
             assert_eq!(required_permission(method).unwrap(), "host.download.tasks");
         }
         assert!(required_permission("download.process.spawn").is_err());
+        assert!(required_permission("download.settings.reset").is_err());
+        assert!(required_permission("download.settings.unknown").is_err());
         assert!(required_permission("download.tasks.unknown").is_err());
     }
 

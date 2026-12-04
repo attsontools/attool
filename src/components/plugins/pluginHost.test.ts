@@ -1333,6 +1333,99 @@ describe('plugin host session', () => {
     session.terminate();
   });
 
+  it.each([
+    ['download.settings.get', {}],
+    ['download.settings.update', { settings: { githubAcceleratorUrl: 'https://gh-proxy.com' } }]
+  ])('forwards %s through the download tasks permission', async (method, params) => {
+    const port = new FakePort();
+    const settings = { githubAcceleratorUrl: 'https://gh-proxy.com' };
+    const requestService = vi.fn(async (_method: string, _params: unknown) => settings);
+    createPluginHostSession({
+      app: aria2,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService: requestService
+    });
+    port.receive({
+      jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: aria2.appId,
+      method: 'host.handshake', params: {}
+    });
+    await flush();
+    port.receive({
+      jsonrpc: '2.0', id: 'settings', apiVersion: '2.0', appId: aria2.appId,
+      method: 'host.download.tasks', params: { method, params }
+    });
+    await flush();
+
+    expect(port.sent.at(-1)).toEqual({
+      jsonrpc: '2.0', id: 'settings', apiVersion: '2.0', appId: aria2.appId,
+      result: settings
+    });
+    expect(requestService.mock.calls).toEqual([[method, params]]);
+  });
+
+  it.each(['download.settings.get', 'download.settings.update'])(
+    'denies %s without the download tasks permission', async (method) => {
+      const port = new FakePort();
+      const requestService = vi.fn();
+      createPluginHostSession({
+        app: { ...aria2, permissions: [] },
+        port,
+        theme: () => 'dark',
+        notify: vi.fn(),
+        saveFile: vi.fn(),
+        requestNativeService: requestService
+      });
+      port.receive({
+        jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: aria2.appId,
+        method: 'host.handshake', params: {}
+      });
+      await flush();
+      port.receive({
+        jsonrpc: '2.0', id: 'settings', apiVersion: '2.0', appId: aria2.appId,
+        method: 'host.download.tasks', params: { method, params: {} }
+      });
+      await flush();
+
+      expect(port.sent.at(-1)).toMatchObject({
+        id: 'settings', error: { data: { code: 'HOST_PERMISSION_DENIED' } }
+      });
+      expect(requestService).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['download.settings.reset', 'download.settings.unknown', 'download.unknown'])(
+    'denies undeclared download method %s before service dispatch', async (method) => {
+      const port = new FakePort();
+      const requestService = vi.fn();
+      createPluginHostSession({
+        app: aria2,
+        port,
+        theme: () => 'dark',
+        notify: vi.fn(),
+        saveFile: vi.fn(),
+        requestNativeService: requestService
+      });
+      port.receive({
+        jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: aria2.appId,
+        method: 'host.handshake', params: {}
+      });
+      await flush();
+      port.receive({
+        jsonrpc: '2.0', id: 'settings', apiVersion: '2.0', appId: aria2.appId,
+        method: 'host.download.tasks', params: { method, params: {} }
+      });
+      await flush();
+
+      expect(port.sent.at(-1)).toMatchObject({
+        id: 'settings', error: { data: { code: 'HOST_DOWNLOAD_METHOD_DENIED' } }
+      });
+      expect(requestService).not.toHaveBeenCalled();
+    }
+  );
+
   it('routes native service events by payload when a plugin declares multiple domains', async () => {
     const port = new FakePort();
     const session = createPluginHostSession({

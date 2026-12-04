@@ -14,6 +14,7 @@ export interface CommandItem {
 export interface UseCommandPaletteInput {
   tools: () => Tool[];
   onOpenTool: (id: string) => void;
+  canOpen?: () => boolean;
 }
 
 export interface UseCommandPaletteReturn {
@@ -71,7 +72,7 @@ export function useCommandPalette(input: UseCommandPaletteInput): UseCommandPale
   const open = ref(false);
   const query = ref('');
 
-  function show()  { open.value = true; }
+  function show()  { if (input.canOpen?.() !== false) open.value = true; }
   function hide()  { open.value = false; query.value = ''; }
   function toggle() { open.value ? hide() : show(); }
 
@@ -90,7 +91,9 @@ export function useCommandPalette(input: UseCommandPaletteInput): UseCommandPale
         title: t.name,
         subtitle: t.description,
         groupLabel: GROUP_LABELS[t.group],
-        onSelect: () => input.onOpenTool(t.id)
+        onSelect: () => {
+          if (input.canOpen?.() !== false) input.onOpenTool(t.id);
+        }
       }));
   });
 

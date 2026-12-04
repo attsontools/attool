@@ -12,6 +12,7 @@ const props = defineProps<{
   activeId: string | null;
   collapsed: boolean;
   theme: 'dark' | 'light';
+  navigationLocked?: boolean;
 }>();
 
 const appVersion = ref('');
@@ -52,12 +53,12 @@ const grouped = computed(() => {
 
 <template>
   <aside class="sidebar" :class="{ collapsed }">
-    <button class="brand-row" type="button" @click="emit('brand')">
+    <button class="brand-row" type="button" :disabled="navigationLocked" @click="emit('brand')">
       <BrandMark />
       <span class="brand-name">AT Tool</span>
     </button>
 
-    <button class="search" type="button" @click="emit('search')">
+    <button class="search" type="button" :disabled="navigationLocked" @click="emit('search')">
       <span class="ico"></span>
       <span class="label">搜索工具</span>
       <Kbd>⌘K</Kbd>
@@ -72,7 +73,7 @@ const grouped = computed(() => {
           type="button"
           class="item"
           :class="{ active: tool.id === activeId, dim: tool.status === 'soon' }"
-          :disabled="tool.status === 'soon'"
+          :disabled="navigationLocked || tool.status === 'soon'"
           :title="tool.name"
           @click="tool.status === 'ready' && emit('select', tool.id)"
         >

@@ -15,7 +15,7 @@ attool 是一个个人使用的桌面工具集合，运行在 Tauri 2 上。前�
 - 官方 Catalog 由 AT Tool 主仓维护并签名，平台可按当前 OS/架构远程安装和主动升级多个官方应用；新版本先进入 `pending`，健康检查与原子切换通过后成为 `current`，失败时保留或恢复上一可用版本。
 - HTTP 已完全外置为 `com.attson.http`：`athttp` 独立版和官方 Catalog 插件复用同一 UI、请求核心与 `${app_data_dir}/http/http.sqlite3`，由单一 Native/Data Service 提供请求、长连接和数据 API。平台只保留 Host API 2.x 桥接和 service supervisor，不再包含内置 HTTP UI、Store、Tauri commands 或 SQLite owner。
 - 剪贴板已完全外置为 `com.attson.clipboard`：`atclipboard` 独立版和官方 Catalog 插件复用同一 UI 与 `${app_data_dir}/clipboard`，由单一 background Native Service 持有历史、监听和快捷键。平台只保留 Host API 2.x、service supervisor、签名辅助窗口及通用系统剪贴板写入，不再包含内置剪贴板 UI、commands、SQLite owner 或固定历史/预览窗口。
-- Aria2 已完全外置为 `com.attson.aria2`：`ataria2` 独立版和官方 Catalog 插件复用同一 UI、`${app_data_dir}/aria2/aria2-tasks.sqlite3` 与固定 Aria2 runtime。平台只保留 Host API 2.x、service supervisor、包校验、动态入口、视频 activation 和旧根库 capability marker，不再包含内置下载 UI、commands、SQLite owner、事件或 aria2c runtime。
+- 下载工具（内部兼容 ID `com.attson.aria2`）已完全外置：`ataria2` 独立版和官方 Catalog 插件复用同一 UI、`${app_data_dir}/aria2/aria2-tasks.sqlite3` 与固定 Aria2 runtime。平台只保留 Host API 2.x、service supervisor、包校验、动态入口、视频 activation 和旧根库 capability marker，不再包含内置下载 UI、commands、SQLite owner、事件或 aria2c runtime。
 - 视频已外置为 `com.attson.video`，独立版与插件复用 `atvideo-service` 和应用自持的 YouTube runtime；Host activation 可把链接交给动态 Aria2。宿主视频 UI、四平台 parser、commands、yt-dlp/QuickJS 与运行时准备流程均已移除。
 - 网络、AI 与主图模板分别由 `attsontools/atnetwork`、`attsontools/atai`、`attsontools/attemplate` 提供双制品。宿主只保留 `host.network.diagnostics`、`host.ai.chat`、`host.template.project` 的受控桥接，不包含诊断实现、模型提供商、模板编辑器、渲染器、SQLite owner 或 PSD sidecar。
 - AI 与模板使用 `${app_data_dir}/native-services/com.attson.ai` 和 `${app_data_dir}/native-services/com.attson.template` 新目录；本次改造不读取、迁移、备份或清理旧 `ai`、`ai-attachments`、`ecommerce` 数据。
@@ -24,10 +24,11 @@ attool 是一个个人使用的桌面工具集合，运行在 Tauri 2 上。前�
 
 下面列出主要独立应用；平台代码只维护公共能力和契约。
 
-### Aria2 下载（独立应用 `com.attson.aria2`）
+### 下载工具（内部兼容 ID `com.attson.aria2`）
 
 - 通过官方 Catalog 安装；启用后动态工具 ID 为 `plugin:com.attson.aria2`，停用或卸载后入口消失，平台不提供内置回退或自动安装。
 - `ataria2-service` 独占 `${app_data_dir}/aria2` 下的任务库、进程和取消句柄，提供批量 URL、分片、多连接、实时进度、取消、重试、打开目录、删除和历史清理。
+- Host API 2.x 在既有 `host.download.tasks` 权限下精确开放 `download.settings.get` 与 `download.settings.update`；设置 UI、校验和持久化由独立应用及其 service 负责，未知设置方法仍被拒绝。
 - 首次接管旧 `${app_data_dir}/aria2-tasks.sqlite3` 前要求宿主写入 `takeover-capability-v1`；宿主只检查旧库是否存在并幂等写 marker，不打开、迁移或改写 SQLite。
 - 独立视频应用通过固定 `com.attson.video → com.attson.aria2` 的 `download.urls` v1 activation 发送 URL；目标未安装、停用或不可用时在原页面显示稳定错误。
 - 历史 `attool.lastTool=aria2` 映射到动态应用 ID；应用不可用时留在首页。
