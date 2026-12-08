@@ -212,6 +212,9 @@ impl WindowPolicy {
             || record.declaration.presentation == "floatingPin"
                 && matches!(control, "resize" | "drag")
             || record.declaration.presentation == "fullscreenOverlay" && control == "input-region"
+            || record.declaration.presentation == "fullscreenOverlay"
+                && record.declaration.instance_policy == "single"
+                && control == "hide"
         {
             Ok(record)
         } else {
@@ -918,6 +921,9 @@ mod tests {
         assert!(policy
             .control("overlay-session", "overlay", "input-region")
             .is_ok());
+        assert!(policy.control("overlay-session", "overlay", "hide").is_ok());
+        assert!(policy.control("pin-session", "pin", "hide").is_err());
+        assert!(policy.authorize("overlay-session", "overlay").is_ok());
         assert_eq!(policy.remove_window("pin", None).unwrap(), ["pin-session"]);
         assert!(policy.control("pin-session", "pin", "close").is_err());
     }

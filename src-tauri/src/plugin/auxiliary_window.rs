@@ -278,9 +278,24 @@ impl Drop for AuxiliaryOpenAttempt {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AuxiliaryControl {
     Close,
+    Hide,
     Resize { width: f64, height: f64 },
     StartDrag,
     SetInputRegion { region: Option<Rect> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenFailureDisposition {
+    Destroy,
+    Hide,
+}
+
+fn open_failure_disposition(created: bool) -> OpenFailureDisposition {
+    if created {
+        OpenFailureDisposition::Destroy
+    } else {
+        OpenFailureDisposition::Hide
+    }
 }
 
 impl AuxiliaryWindowRuntime {
@@ -582,8 +597,13 @@ impl AuxiliaryWindowRuntime {
         if let Err(error) = result {
             self.coordinator
                 .remove_if_current(&identity, &activation.activation_id);
-            if created {
-                let _ = self.close_label(app, &label);
+            match open_failure_disposition(created) {
+                OpenFailureDisposition::Destroy => {
+                    let _ = self.close_label(app, &label);
+                }
+                OpenFailureDisposition::Hide => {
+                    let _ = window.hide();
+                }
             }
             return Err(error);
         }
@@ -937,6 +957,7 @@ impl AuxiliaryWindowRuntime {
         let _operation = self.operation.lock().map_err(|_| state_lock_error())?;
         let action = match control {
             AuxiliaryControl::Close => "close",
+            AuxiliaryControl::Hide => "hide",
             AuxiliaryControl::Resize { .. } => "resize",
             AuxiliaryControl::StartDrag => "drag",
             AuxiliaryControl::SetInputRegion { .. } => "input-region",
@@ -952,6 +973,15 @@ impl AuxiliaryWindowRuntime {
             AuxiliaryControl::Close => {
                 self.close_label(app, window.label())?;
                 Ok(json!({"closed":true}))
+            }
+            AuxiliaryControl::Hide => {
+                window.hide().map_err(|_| {
+                    AuxiliaryWindowError::new(
+                        "HOST_UI_WINDOW_HIDE_FAILED",
+                        "Cannot hide auxiliary window",
+                    )
+                })?;
+                Ok(json!({"hidden":true}))
             }
             AuxiliaryControl::Resize { width, height } => {
                 let position = window
@@ -1380,8 +1410,8 @@ pub async fn plugin_auxiliary_control(
 #[cfg(test)]
 mod tests {
     use super::{
-        auxiliary_window_label, AuxiliaryActivation, AuxiliaryOpenCoordinator,
-        AuxiliaryWindowRuntime, WindowIdentity,
+        auxiliary_window_label, open_failure_disposition, AuxiliaryActivation, AuxiliaryControl,
+        AuxiliaryOpenCoordinator, AuxiliaryWindowRuntime, OpenFailureDisposition, WindowIdentity,
     };
     use super::{AuxiliaryOpenAttempt, AuxiliaryWindowError};
     async fn begin(
@@ -1393,6 +1423,25 @@ mod tests {
         coordinator.publish(identity, activation, guard)
     }
     use futures_util::poll;
+
+    #[test]
+    fn retained_overlay_control_has_a_distinct_hide_command() {
+        let control: AuxiliaryControl =
+            serde_json::from_value(serde_json::json!({"kind":"hide"})).unwrap();
+        assert!(matches!(control, AuxiliaryControl::Hide));
+    }
+
+    #[test]
+    fn failed_reused_open_is_hidden_while_failed_new_window_is_destroyed() {
+        assert_eq!(
+            open_failure_disposition(false),
+            OpenFailureDisposition::Hide
+        );
+        assert_eq!(
+            open_failure_disposition(true),
+            OpenFailureDisposition::Destroy
+        );
+    }
     use std::task::Poll;
     use tokio::time::{timeout, Duration};
 
