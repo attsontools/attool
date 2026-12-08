@@ -721,6 +721,46 @@ describe('plugin host session', () => {
     expect(actions).toHaveLength(4);
   });
 
+  it('retains only single fullscreen overlays when closing an auxiliary window', async () => {
+    const actions: unknown[] = [];
+    const invokeClose = async (windowId: string, params: unknown) => {
+      const port = new FakePort();
+      const app = { ...clipboard, windows: {
+        ...clipboard.windows,
+        pin: { entry: 'ui/pin.html', presentation: 'floatingPin', instancePolicy: 'multiple' },
+        overlay: { entry: 'ui/overlay.html', presentation: 'fullscreenOverlay', instancePolicy: 'single' }
+      } } as InstalledPlugin;
+      const session = createPluginHostSession({
+        app, port, windowId, theme: () => 'dark', notify: vi.fn(), saveFile: vi.fn(),
+        closeAuxiliaryWindow: async (options?: { retain?: boolean }) => { actions.push(options ?? {}); }
+      } as Parameters<typeof createPluginHostSession>[0]);
+      port.receive({
+        jsonrpc: '2.0', id: 'handshake', apiVersion: '2.0', appId: app.appId,
+        method: 'host.handshake', params: {}
+      });
+      await flush();
+      port.receive({
+        jsonrpc: '2.0', id: 'close', apiVersion: '2.0', appId: app.appId,
+        method: 'host.ui.close', params
+      });
+      await flush();
+      return port.sent.at(-1);
+    };
+
+    await expect(invokeClose('overlay', { retain: true })).resolves.toMatchObject({
+      id: 'close', result: { closed: false, retained: true }
+    });
+    expect(actions).toEqual([{ retain: true }]);
+    await expect(invokeClose('pin', { retain: true })).resolves.toMatchObject({
+      id: 'close', error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+    expect(actions).toEqual([{ retain: true }]);
+    await expect(invokeClose('pin', {})).resolves.toMatchObject({
+      id: 'close', result: { closed: true }
+    });
+    expect(actions).toEqual([{ retain: true }, {}]);
+  });
+
   it('preserves bounded main-origin activation payloads exactly', async () => {
     const delivered: unknown[] = [];
     const port = new FakePort();

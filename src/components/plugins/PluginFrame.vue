@@ -278,7 +278,9 @@ function handleLoad() {
       appId: props.app.appId, windowId: input.windowId, payload: input.payload,
       sessionId: resourceSession.sessionId
     }),
-    closeAuxiliaryWindow: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'close' }); } : undefined,
+    closeAuxiliaryWindow: props.auxiliary ? async (options) => {
+      await controlAuxiliary({ kind: options?.retain ? 'hide' : 'close' });
+    } : undefined,
     resizeAuxiliaryWindow: props.auxiliary ? (size: HostUiSize) => controlAuxiliary({ kind: 'resize', ...size }) : undefined,
     startAuxiliaryDrag: props.auxiliary ? async () => { await controlAuxiliary({ kind: 'startDrag' }); } : undefined,
     setAuxiliaryInputRegion: props.auxiliary ? async (region: HostUiInputRegion | null) => { await controlAuxiliary({ kind: 'setInputRegion', region }); } : undefined,

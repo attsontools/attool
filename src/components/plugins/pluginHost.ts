@@ -189,7 +189,7 @@ type SessionOptions = {
   releaseResource?(resourceId: string): Promise<unknown>;
   activateApp?(request: AppActivationRequest): AcceptedAppActivation | Promise<AcceptedAppActivation>;
   openAuxiliaryWindow?(input: HostUiOpenRequest): Promise<unknown>;
-  closeAuxiliaryWindow?(): Promise<void>;
+  closeAuxiliaryWindow?(options?: { retain?: boolean }): Promise<void>;
   resizeAuxiliaryWindow?(size: HostUiSize): Promise<unknown>;
   startAuxiliaryDrag?(): Promise<void>;
   setAuxiliaryInputRegion?(region: HostUiInputRegion | null): Promise<void>;
@@ -582,15 +582,24 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
       }
       case 'host.ui.close': {
         requirePermission('host.ui.auxiliary');
-        exactRecord(request.params, [], 'params');
+        const params = exactRecord(request.params, ['retain'], 'params');
+        if (params.retain !== undefined && typeof params.retain !== 'boolean') {
+          throw invalidParams('params.retain');
+        }
         if (!options.windowId || !options.closeAuxiliaryWindow) {
           throw new RpcDispatchError(
             'HOST_UI_UNAVAILABLE',
             'The current Host session is not an auxiliary window'
           );
         }
-        await options.closeAuxiliaryWindow();
-        return { closed: true };
+        const retain = params.retain === true;
+        const declaration = options.app.windows[options.windowId];
+        if (retain && (
+          declaration?.presentation !== 'fullscreenOverlay'
+          || (declaration.instancePolicy ?? 'single') !== 'single'
+        )) throw invalidParams('params.retain');
+        await options.closeAuxiliaryWindow(retain ? { retain: true } : undefined);
+        return retain ? { closed: false, retained: true } : { closed: true };
       }
       case 'host.image.pickFiles':
       case 'host.image.pickDirectory':
