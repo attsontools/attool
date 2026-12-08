@@ -238,6 +238,11 @@ Template、Video、Image 和 Aria2 的运行时只随各自独立应用发布，
 - `apply/{mod, macos, windows, linux}.rs` —— 平台专用替换与重启
 - `scripts/{install-linux.sh, update-windows.bat}` —— embed 脚本（`include_str!`）
 
+### 系统托盘
+
+- 宿主托盘复用默认窗口图标和固定菜单行为，内部 ID 使用应用命名空间 `com.attson.attool.main-tray`。
+- 不得改回 `main-tray` 等通用 ID：Linux `tray-icon` 仅按 tray ID 生成运行时 PNG 路径，会与采用相同 ID 的其他 Tauri 应用发生图标缓存碰撞。
+
 ### Tauri 命令注册
 
 `src-tauri/src/lib.rs` 的 `run()` 在 `invoke_handler![]` 列出全部命令。新增命令必须**同时**：

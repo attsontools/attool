@@ -12,6 +12,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::ActivationPolicy;
 use tauri::{AppHandle, Manager, WindowEvent};
 
+const MAIN_TRAY_ID: &str = "com.attson.attool.main-tray";
+
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
     let (program, args) = external_url_command(std::env::consts::OS, &url)?;
@@ -46,7 +48,13 @@ fn external_url_command(target_os: &str, raw_url: &str) -> Result<(String, Vec<S
 
 #[cfg(test)]
 mod external_url_tests {
-    use super::external_url_command;
+    use super::{external_url_command, MAIN_TRAY_ID};
+
+    #[test]
+    fn main_tray_id_is_namespaced_to_attool() {
+        assert_eq!(MAIN_TRAY_ID, "com.attson.attool.main-tray");
+        assert_ne!(MAIN_TRAY_ID, "main-tray");
+    }
 
     #[test]
     fn windows_opener_does_not_pass_plugin_urls_through_cmd() {
@@ -214,7 +222,7 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show-main", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-            TrayIconBuilder::with_id("main-tray")
+            TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&tray_menu)
                 .show_menu_on_left_click(true)
