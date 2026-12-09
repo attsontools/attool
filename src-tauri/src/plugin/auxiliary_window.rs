@@ -672,6 +672,9 @@ impl AuxiliaryWindowRuntime {
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&previous);
             }
+            if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+                webview.close_session_windows(app, &previous);
+            }
             let children = self
                 .policy
                 .lock()
@@ -721,6 +724,9 @@ impl AuxiliaryWindowRuntime {
         if let Some(runtime) = app.try_state::<super::http_service::NativeServiceRuntime>() {
             runtime.revoke_image_frame(session);
         }
+        if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+            webview.close_session_windows(app, session);
+        }
         try_each_window(owned, |label| self.close_label(app, label))
     }
 
@@ -760,6 +766,9 @@ impl AuxiliaryWindowRuntime {
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&session);
             }
+            if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+                webview.close_session_windows(app, &session);
+            }
             children.extend(
                 self.policy
                     .lock()
@@ -797,6 +806,9 @@ impl AuxiliaryWindowRuntime {
         if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
             runtime.revoke_app_resources(app_id);
         }
+        if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+            webview.close_app_windows(app, app_id);
+        }
         let (labels, sessions) = self
             .policy
             .lock()
@@ -808,6 +820,9 @@ impl AuxiliaryWindowRuntime {
             }
             if let Some(runtime) = app.try_state::<super::commands::PluginRuntime>() {
                 runtime.revoke_frame_session(&session);
+            }
+            if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+                webview.close_session_windows(app, &session);
             }
         }
         let closed = try_each_window(labels, |label| self.close_label(app, label));
@@ -823,6 +838,9 @@ impl AuxiliaryWindowRuntime {
         self.native_ingress.invalidate_all();
         if let Some(shortcuts) = app.try_state::<super::shortcuts::ShortcutRuntime>() {
             shortcuts.clear_all(app);
+        }
+        if let Some(webview) = app.try_state::<super::video_webview::VideoWebviewRuntime>() {
+            webview.close_all_windows(app);
         }
         let apps = self
             .policy

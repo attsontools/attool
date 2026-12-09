@@ -20,6 +20,10 @@ use super::{
         invalid_resource, now_ms, PublicFrameResource, VerifiedResource, RESOURCE_NAMESPACE,
     },
     install::PluginAsset,
+    video_stream::{
+        clear_streams, serve_session_stream, PreviewStreamHandle, SessionStreamMap,
+        VerifiedPreviewStream, STREAM_NAMESPACE,
+    },
 };
 
 const MAX_RESOURCE_RANGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -70,6 +74,7 @@ struct SessionControl {
     launch_token: String,
     scope: Option<(String, String)>,
     resources: ResourceMap,
+    streams: SessionStreamMap,
     resource_revision: u64,
     resources_revoked_at: u64,
     resources_released_at: HashMap<String, u64>,
@@ -109,6 +114,7 @@ impl FrameSessionRuntime {
         let server_accepting = accepting.clone();
         let server_available = available.clone();
         let resources = ResourceMap::default();
+        let streams = SessionStreamMap::default();
         let server_session = Session {
             address,
             origin,
@@ -117,6 +123,8 @@ impl FrameSessionRuntime {
             launch_token: launch_token.clone(),
             reader,
             resources: resources.clone(),
+            streams: streams.clone(),
+            accepting: accepting.clone(),
         };
         let thread = thread::Builder::new()
             .name(format!("plugin-frame-{session_id}"))
@@ -134,6 +142,7 @@ impl FrameSessionRuntime {
                 launch_token: launch_token.clone(),
                 scope,
                 resources,
+                streams,
                 resource_revision: 0,
                 resources_revoked_at: 0,
                 resources_released_at: HashMap::new(),
@@ -264,6 +273,55 @@ impl FrameSessionRuntime {
         release_resources(&session.resources, resource_id);
         Ok(())
     }
+    pub(super) fn register_stream(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        verified: VerifiedPreviewStream,
+    ) -> Result<PreviewStreamHandle, PluginCommandError> {
+        let sessions = self.sessions.lock().map_err(|_| session_lock_error())?;
+        let session = sessions
+            .get(session_id)
+            .filter(|s| s.scope.as_ref().is_some_and(|(id, _)| id == app_id))
+            .ok_or_else(|| {
+                PluginCommandError::new("PLUGIN_FRAME_SESSION_NOT_FOUND", "帧会话不存在或无权访问")
+            })?;
+        let stream_id = {
+            let mut registry = session.streams.lock().map_err(|_| session_lock_error())?;
+            registry.register(verified)
+        };
+        let origin = format!("http://{}", session.address);
+        let stream_url = session_url(
+            &origin,
+            session_id,
+            &session.launch_token,
+            &format!("{STREAM_NAMESPACE}{stream_id}"),
+        )?;
+        Ok(PreviewStreamHandle {
+            stream_id,
+            stream_url,
+        })
+    }
+
+    pub(super) fn release_stream(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        stream_id: &str,
+    ) -> Result<(), PluginCommandError> {
+        let sessions = self.sessions.lock().map_err(|_| session_lock_error())?;
+        let Some(session) = sessions
+            .get(session_id)
+            .filter(|s| s.scope.as_ref().is_some_and(|(id, _)| id == app_id))
+        else {
+            return Ok(());
+        };
+        if let Ok(mut registry) = session.streams.lock() {
+            registry.release(stream_id);
+        }
+        Ok(())
+    }
+
     pub(super) fn revoke_app_resources(&self, app_id: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
             for session in sessions
@@ -274,6 +332,7 @@ impl FrameSessionRuntime {
                 session.resources_revoked_at = session.resource_revision;
                 session.resources_released_at.clear();
                 clear_resources(&session.resources);
+                clear_streams(&session.streams);
             }
         }
     }
@@ -289,6 +348,7 @@ impl FrameSessionRuntime {
         };
         control.accepting.store(false, Ordering::Release);
         clear_resources(&control.resources);
+        clear_streams(&control.streams);
         if let Ok(mut available) = control.available.write() {
             *available = false;
         }
@@ -307,6 +367,8 @@ struct Session {
     launch_token: String,
     reader: FrameAssetReader,
     resources: ResourceMap,
+    streams: SessionStreamMap,
+    accepting: Arc<AtomicBool>,
 }
 
 fn validate_entry(entry: &str, reader: &FrameAssetReader) -> Result<(), PluginCommandError> {
@@ -440,6 +502,18 @@ fn serve_request(
     };
     if let Some(token) = relative.strip_prefix(RESOURCE_NAMESPACE) {
         return serve_resource(&mut stream, session, &request, token);
+    }
+    if let Some(token) = relative.strip_prefix(STREAM_NAMESPACE) {
+        drop(availability);
+        return serve_session_stream(
+            &mut stream,
+            &session.origin,
+            &request.method,
+            request.header("range"),
+            &session.streams,
+            token,
+            &session.accepting,
+        );
     }
     let asset = match (session.reader)(&relative) {
         Ok(asset) => asset,
@@ -1029,6 +1103,8 @@ process.stdout.write(JSON.stringify(messages));
             launch_token: "launch".into(),
             reader: reader(),
             resources: Default::default(),
+            streams: Default::default(),
+            accepting: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
@@ -1749,6 +1825,163 @@ handlers.get('vite:preloadError')({ payload: new Error('preload failed') });
         assert!(
             completed.is_ok(),
             "resource release waited for inflight validation"
+        );
+    }
+
+    #[test]
+    fn reserved_stream_namespace_preserves_csp_enforces_app_scope_and_never_reads_signed_assets() {
+        let ordinary = reader();
+        let assets: FrameAssetReader = Arc::new(move |relative| {
+            if relative.starts_with("__host_streams/") {
+                return Ok(PluginAsset {
+                    bytes: b"must not serve".to_vec(),
+                    content_type: "text/plain",
+                });
+            }
+            ordinary(relative)
+        });
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.video", "0.1.0", "ui/index.html", assets)
+            .unwrap();
+        let csp = super::entry_csp_with_nonce(&session.launch_token);
+        assert!(csp.contains("media-src 'self' blob:"));
+        assert!(!csp.contains("https:"));
+
+        let prefix = route(&session.url)
+            .strip_suffix("ui/index.html")
+            .unwrap()
+            .to_string();
+        let missing = request(
+            &session.url,
+            "GET",
+            &format!("{prefix}__host_streams/00000000-0000-4000-8000-000000000001"),
+            &[],
+        );
+        assert!(response_text(&missing).starts_with("HTTP/1.1 404 Not Found\r\n"));
+
+        let verified = super::VerifiedPreviewStream::validate(
+            "https://v95-aw-web.douyinvod.com/clip.mp4",
+            Some("douyin".into()),
+        )
+        .unwrap();
+        assert!(runtime
+            .register_stream(&session.session_id, "com.attson.other", verified.clone())
+            .is_err());
+
+        let handle = runtime
+            .register_stream(&session.session_id, "com.attson.video", verified)
+            .unwrap();
+        let parsed_session = url::Url::parse(&session.url).unwrap();
+        let parsed_stream = url::Url::parse(&handle.stream_url).unwrap();
+        assert_eq!(parsed_stream.origin(), parsed_session.origin());
+        assert!(parsed_stream.path().contains("/__host_streams/"));
+
+        runtime
+            .release_stream(&session.session_id, "com.attson.video", &handle.stream_id)
+            .unwrap();
+        let after_release = request(&handle.stream_url, "GET", &route(&handle.stream_url), &[]);
+        assert!(response_text(&after_release).starts_with("HTTP/1.1 404 Not Found\r\n"));
+
+        assert!(runtime.revoke(&session.session_id));
+    }
+
+    #[test]
+    fn revoking_session_does_not_deadlock_while_stream_is_inflight() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let (chunk_sent_tx, chunk_sent_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+
+        let upstream_thread = std::thread::spawn(move || {
+            let (mut conn, _) = upstream_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            let _ = conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nFIRST\r\n",
+            );
+            let _ = conn.flush();
+            let _ = chunk_sent_tx.send(());
+            let _ = resume_rx.recv_timeout(std::time::Duration::from_secs(3));
+            let _ = conn.write_all(b"6\r\nSECOND\r\n0\r\n\r\n");
+            let _ = conn.flush();
+        });
+
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.video", "0.1.0", "ui/index.html", reader())
+            .unwrap();
+        let verified = super::VerifiedPreviewStream::validate_loopback_for_tests(
+            &format!("http://{upstream_addr}/slow"),
+            Some("douyin".into()),
+        )
+        .unwrap();
+        let handle = runtime
+            .register_stream(&session.session_id, "com.attson.video", verified)
+            .unwrap();
+
+        let stream_url = url::Url::parse(&handle.stream_url).unwrap();
+        let mut client =
+            TcpStream::connect(stream_url.socket_addrs(|| None).unwrap()[0]).unwrap();
+        write!(
+            client,
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+            stream_url.path(),
+            stream_url.host_str().unwrap(),
+            stream_url.port().unwrap()
+        )
+        .unwrap();
+
+        let (first_received_tx, first_received_rx) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut buf = [0u8; 512];
+            let mut notified = false;
+            loop {
+                match client.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        out.extend_from_slice(&buf[..n]);
+                        if !notified && out.windows(5).any(|w| w == b"FIRST") {
+                            notified = true;
+                            let _ = first_received_tx.send(());
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        });
+
+        chunk_sent_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        first_received_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+
+        let (revoke_done_tx, revoke_done_rx) = std::sync::mpsc::channel();
+        let revoke_runtime = runtime.clone();
+        let session_id = session.session_id.clone();
+        let revoke_thread = std::thread::spawn(move || {
+            let ok = revoke_runtime.revoke(&session_id);
+            let _ = revoke_done_tx.send(ok);
+        });
+
+        // Must complete promptly without waiting for the in-flight stream to finish!
+        let revoked = revoke_done_rx
+            .recv_timeout(std::time::Duration::from_millis(500))
+            .expect("revoke deadlocked while __host_streams/ request was in flight");
+        assert!(revoked);
+
+        let _ = resume_tx.send(());
+        revoke_thread.join().unwrap();
+        upstream_thread.join().unwrap();
+        let response = reader_thread.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(
+            !response.contains("SECOND"),
+            "revoked stream must abort before forwarding trailing chunks: {response}"
         );
     }
 }

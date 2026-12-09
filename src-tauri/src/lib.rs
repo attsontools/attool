@@ -46,9 +46,51 @@ fn external_url_command(target_os: &str, raw_url: &str) -> Result<(String, Vec<S
     }
 }
 
+fn permission_response_for_webview(
+    label: &str,
+    kind: tauri::webview::PermissionKind,
+) -> tauri::webview::PermissionResponse {
+    if plugin::is_external_webview_label(label) {
+        return tauri::webview::PermissionResponse::Deny;
+    }
+    match kind {
+        tauri::webview::PermissionKind::DisplayCapture => {
+            tauri::webview::PermissionResponse::Allow
+        }
+        _ => tauri::webview::PermissionResponse::Default,
+    }
+}
+
 #[cfg(test)]
 mod external_url_tests {
-    use super::{external_url_command, MAIN_TRAY_ID};
+    use super::{external_url_command, permission_response_for_webview, MAIN_TRAY_ID};
+    use tauri::webview::{PermissionKind, PermissionResponse};
+
+    #[test]
+    fn external_webview_windows_are_denied_all_device_and_capture_permissions() {
+        assert!(matches!(
+            permission_response_for_webview(
+                "wv-session-12345678-douyin-abc",
+                PermissionKind::DisplayCapture
+            ),
+            PermissionResponse::Deny
+        ));
+        assert!(matches!(
+            permission_response_for_webview(
+                "wv-extract-12345678-douyin-abc",
+                PermissionKind::DisplayCapture
+            ),
+            PermissionResponse::Deny
+        ));
+        assert!(matches!(
+            permission_response_for_webview("main", PermissionKind::DisplayCapture),
+            PermissionResponse::Allow
+        ));
+        assert!(matches!(
+            permission_response_for_webview("plugin-aux-1", PermissionKind::DisplayCapture),
+            PermissionResponse::Allow
+        ));
+    }
 
     #[test]
     fn main_tray_id_is_namespaced_to_attool() {
@@ -124,11 +166,8 @@ pub fn run() {
             };
             plugin::protocol::handle_probe_request(&runtime, request)
         })
-        .on_permission_request(|_, kind| match kind {
-            tauri::webview::PermissionKind::DisplayCapture => {
-                tauri::webview::PermissionResponse::Allow
-            }
-            _ => tauri::webview::PermissionResponse::Default,
+        .on_permission_request(|webview, kind| {
+            permission_response_for_webview(webview.label(), kind)
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -178,6 +217,9 @@ pub fn run() {
             app.manage(plugin::shortcuts::ShortcutRuntime::default());
             app.manage(plugin::auxiliary_window::AuxiliaryWindowRuntime::new(
                 plugin_store.clone(),
+            ));
+            app.manage(plugin::video_webview::VideoWebviewRuntime::new(
+                app_data_dir.join("plugin-webview-sessions"),
             ));
             let plugin_native_service_runtime = plugin::http_service::NativeServiceRuntime::new(
                 plugin_store,
@@ -290,6 +332,13 @@ pub fn run() {
             plugin::http_service::plugin_native_service_request,
             plugin::http_service::plugin_image_request,
             plugin::http_service::plugin_image_select,
+            plugin::commands::plugin_video_open_downloaded_file,
+            plugin::commands::plugin_video_reveal_downloaded_file,
+            plugin::commands::plugin_video_create_preview_stream,
+            plugin::commands::plugin_video_release_preview_stream,
+            plugin::commands::plugin_video_webview_open_session,
+            plugin::commands::plugin_video_webview_extract_media,
+            plugin::commands::plugin_video_webview_clear_session,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AT Tool")
