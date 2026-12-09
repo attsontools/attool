@@ -30,6 +30,7 @@ const emit = defineEmits<{
 const currentVersion = ref<string>('');
 const catalogMode = ref<CatalogDownloadMode>('auto');
 const acceleratorUrl = ref('');
+const catalogDownloadExpanded = ref(false);
 const catalogModeOptions = [
   { label: '自动（直连优先）', value: 'auto' },
   { label: '始终加速', value: 'accelerator' },
@@ -42,7 +43,10 @@ function resetCatalogDownloadDraft() {
 }
 
 watch(() => props.show, (show) => {
-  if (show) resetCatalogDownloadDraft();
+  if (show) {
+    resetCatalogDownloadDraft();
+    catalogDownloadExpanded.value = false;
+  }
 });
 
 watch(() => props.catalogDownloadSettings, () => {
@@ -150,34 +154,56 @@ const showProxy = computed({
       </label>
     </section>
     <section class="block catalog-download-block">
-      <h3>GitHub 下载</h3>
-      <label class="field">
-        <span>下载方式</span>
-        <n-select
-          v-model:value="catalogMode"
-          :options="catalogModeOptions"
-          :disabled="catalogDownloadSettingsLoading"
-        />
-      </label>
-      <label class="field">
-        <span>加速地址</span>
-        <n-input
-          v-model:value="acceleratorUrl"
-          :disabled="catalogDownloadSettingsLoading"
-          placeholder="https://gh-proxy.com"
-        />
-      </label>
-      <n-alert v-if="catalogDownloadError" type="error" :bordered="false">
-        <strong class="mono">{{ catalogDownloadError.code }}</strong>
-        · {{ catalogDownloadError.message }}
-      </n-alert>
-      <div class="actions">
-        <n-button
-          type="primary"
-          :loading="catalogDownloadSettingsLoading"
-          :disabled="catalogDownloadSettingsLoading || !acceleratorUrl.trim()"
-          @click="saveCatalogDownloadSettings"
-        >保存下载设置</n-button>
+      <button
+        class="catalog-download-toggle"
+        type="button"
+        :aria-expanded="catalogDownloadExpanded"
+        aria-controls="catalog-download-settings"
+        @click="catalogDownloadExpanded = !catalogDownloadExpanded"
+      >
+        <span class="section-title">GitHub 下载</span>
+        <svg
+          class="catalog-download-chevron"
+          :class="{ expanded: catalogDownloadExpanded }"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+        >
+          <path d="m4 6 4 4 4-4" />
+        </svg>
+      </button>
+      <div
+        v-show="catalogDownloadExpanded"
+        id="catalog-download-settings"
+        class="catalog-download-content"
+      >
+        <label class="field">
+          <span>下载方式</span>
+          <n-select
+            v-model:value="catalogMode"
+            :options="catalogModeOptions"
+            :disabled="catalogDownloadSettingsLoading"
+          />
+        </label>
+        <label class="field">
+          <span>加速地址</span>
+          <n-input
+            v-model:value="acceleratorUrl"
+            :disabled="catalogDownloadSettingsLoading"
+            placeholder="https://gh-proxy.com"
+          />
+        </label>
+        <n-alert v-if="catalogDownloadError" type="error" :bordered="false">
+          <strong class="mono">{{ catalogDownloadError.code }}</strong>
+          · {{ catalogDownloadError.message }}
+        </n-alert>
+        <div class="actions">
+          <n-button
+            type="primary"
+            :loading="catalogDownloadSettingsLoading"
+            :disabled="catalogDownloadSettingsLoading || !acceleratorUrl.trim()"
+            @click="saveCatalogDownloadSettings"
+          >保存下载设置</n-button>
+        </div>
       </div>
     </section>
   </n-modal>
@@ -186,7 +212,8 @@ const showProxy = computed({
 <style scoped>
 .block { display: grid; gap: 10px; }
 .block + .block { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
-.block h3 {
+.block h3,
+.section-title {
   margin: 0 0 6px;
   font-size: var(--fs-xxs);
   color: var(--text-muted);
@@ -226,6 +253,45 @@ const showProxy = computed({
 .field { display: grid; gap: 7px; color: var(--text-muted); font-size: var(--fs-sm); }
 .field :deep(.n-input), .field :deep(.n-base-selection) { width: 100%; }
 .catalog-download-block { min-width: 0; }
+.catalog-download-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.catalog-download-toggle .section-title { margin: 0; }
+.catalog-download-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+.catalog-download-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--text-faint);
+  transition: transform var(--motion-mid), color var(--motion-fast);
+}
+.catalog-download-chevron path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.catalog-download-chevron.expanded {
+  transform: rotate(180deg);
+  color: var(--text-muted);
+}
+.catalog-download-content {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+}
 
 .error-block {
   display: grid;
