@@ -2062,4 +2062,349 @@ describe('frame resource bridge', () => {
     }
   });
 
+  it('validates video.media.download and video downloaded file open/reveal Host APIs', async () => {
+    const videoApp: InstalledPlugin = {
+      ...http,
+      appId: 'com.attson.video',
+      name: '视频链接抽取',
+      permissions: ['host.theme.read', 'host.video.extract', 'host.clipboard.write', 'host.external.open', 'host.app.activate']
+    };
+    const port = new FakePort();
+    const requestNativeService = vi.fn(async (method: string, params: unknown) => {
+      expect(method).toBe('video.media.download');
+      expect(params).toEqual({
+        items: [
+          {
+            url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+            filenameHint: 'demo',
+            platform: 'douyin',
+            kind: 'video'
+          }
+        ]
+      });
+      return { directory: '/home/user/Downloads', files: ['/home/user/Downloads/demo.mp4'] };
+    });
+    const openVideoDownloadedFile = vi.fn(async (path: string) => {
+      if (path.endsWith('.sh')) {
+        throw { code: 'DOWNLOAD_DISALLOWED_FILE_TYPE', message: '仅允许直接打开媒体或字幕文件' };
+      }
+    });
+    const revealVideoDownloadedFile = vi.fn(async () => undefined);
+
+    createPluginHostSession({
+      app: videoApp,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      requestNativeService,
+      openVideoDownloadedFile,
+      revealVideoDownloadedFile
+    });
+
+    const send = (id: string, method: string, params: unknown = {}) => port.receive({
+      jsonrpc: '2.0',
+      id,
+      apiVersion: '2.0',
+      appId: videoApp.appId,
+      method,
+      params
+    });
+
+    send('hs', 'host.handshake');
+    await flush();
+
+    send('dl-ok', 'host.video.extract', {
+      method: 'video.media.download',
+      params: {
+        items: [
+          {
+            url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+            filenameHint: 'demo',
+            platform: 'douyin',
+            kind: 'video'
+          }
+        ]
+      }
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'dl-ok',
+      result: { directory: '/home/user/Downloads', files: ['/home/user/Downloads/demo.mp4'] }
+    });
+
+    send('dl-dir-denied', 'host.video.extract', {
+      method: 'video.media.download',
+      params: {
+        directory: '/tmp/evil',
+        items: [{ url: 'https://v95-aw-web.douyinvod.com/clip.mp4' }]
+      }
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'dl-dir-denied',
+      error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+
+    send('dl-bad-platform', 'host.video.extract', {
+      method: 'video.media.download',
+      params: {
+        items: [{ url: 'https://v95-aw-web.douyinvod.com/clip.mp4', platform: 'bad\r\nheader' }]
+      }
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'dl-bad-platform',
+      error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+
+    send('open-ok', 'host.video.openDownloadedFile', { path: '/home/user/Downloads/demo.mp4' });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({ id: 'open-ok', result: { opened: true } });
+
+    send('open-sh', 'host.video.openDownloadedFile', { path: '/home/user/Downloads/evil.sh' });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'open-sh',
+      error: { data: { code: 'DOWNLOAD_DISALLOWED_FILE_TYPE' } }
+    });
+
+    send('reveal-ok', 'host.video.revealDownloadedFile', { path: '/home/user/Downloads/demo.mp4' });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({ id: 'reveal-ok', result: { revealed: true } });
+    expect(revealVideoDownloadedFile).toHaveBeenCalledWith('/home/user/Downloads/demo.mp4');
+  });
+
+  it('validates same-origin video preview stream creation, release, and fail-closed origin checks', async () => {
+    const videoApp: InstalledPlugin = {
+      ...http,
+      appId: 'com.attson.video',
+      name: '视频链接抽取',
+      permissions: ['host.theme.read', 'host.video.extract']
+    };
+    const port = new FakePort();
+    const createVideoPreviewStream = vi.fn(async (input: { url: string; platform?: string }) => ({
+      streamId: '11111111-1111-4111-8111-111111111111',
+      streamUrl: input.url.includes('evil-origin')
+        ? 'http://127.0.0.1:9999/session/tok/__host_streams/11111111-1111-4111-8111-111111111111'
+        : 'http://127.0.0.1:1234/session/tok/__host_streams/11111111-1111-4111-8111-111111111111'
+    }));
+    const releaseVideoPreviewStream = vi.fn(async () => undefined);
+
+    createPluginHostSession({
+      app: videoApp,
+      port,
+      frameOrigin: 'http://127.0.0.1:1234',
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      createVideoPreviewStream,
+      releaseVideoPreviewStream
+    });
+
+    const send = (id: string, method: string, params: unknown = {}) => port.receive({
+      jsonrpc: '2.0',
+      id,
+      apiVersion: '2.0',
+      appId: videoApp.appId,
+      method,
+      params
+    });
+
+    send('hs', 'host.handshake');
+    await flush();
+
+    send('ok', 'host.video.createPreviewStream', {
+      url: 'https://v95-aw-web.douyinvod.com/clip.mp4',
+      platform: 'douyin'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'ok',
+      result: {
+        streamId: '11111111-1111-4111-8111-111111111111',
+        streamUrl: 'http://127.0.0.1:1234/session/tok/__host_streams/11111111-1111-4111-8111-111111111111'
+      }
+    });
+
+    send('http-rejected', 'host.video.createPreviewStream', {
+      url: 'http://v95-aw-web.douyinvod.com/clip.mp4'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'http-rejected',
+      error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+
+    send('origin-mismatch', 'host.video.createPreviewStream', {
+      url: 'https://evil-origin.example.com/clip.mp4'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'origin-mismatch',
+      error: { data: { code: 'HOST_VIDEO_PREVIEW_INVALID' } }
+    });
+
+    send('rel', 'host.video.releasePreviewStream', {
+      streamId: '11111111-1111-4111-8111-111111111111'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({ id: 'rel', result: { released: true } });
+    expect(releaseVideoPreviewStream).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111');
+  });
+
+  it('validates controlled external webview session, extraction, and clear APIs under host.video.extract', async () => {
+    const videoApp: InstalledPlugin = {
+      ...http,
+      appId: 'com.attson.video',
+      name: '视频链接抽取',
+      permissions: ['host.theme.read', 'host.video.extract']
+    };
+    const port = new FakePort();
+    const openVideoWebviewSession = vi.fn(async () => ({ status: 'authenticated' }));
+    const extractVideoWebviewMedia = vi.fn(async (input: { url: string }) => {
+      if (input.url.includes('auth')) {
+        return { status: 'auth_required', message: '请先登录抖音' };
+      }
+      if (input.url.includes('evil-media')) {
+        return { status: 'ok', title: 'bad', mediaUrl: 'javascript:alert(1)' };
+      }
+      return {
+        status: 'ok',
+        title: '测试视频',
+        mediaUrl: 'https://v26-web.douyinvod.com/video/test.mp4'
+      };
+    });
+    const clearVideoWebviewSession = vi.fn(async () => undefined);
+
+    createPluginHostSession({
+      app: videoApp,
+      port,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn(),
+      openVideoWebviewSession,
+      extractVideoWebviewMedia,
+      clearVideoWebviewSession
+    });
+
+    const send = (id: string, method: string, params: unknown = {}) => port.receive({
+      jsonrpc: '2.0',
+      id,
+      apiVersion: '2.0',
+      appId: videoApp.appId,
+      method,
+      params
+    });
+
+    send('hs', 'host.handshake');
+    await flush();
+
+    send('open-ok', 'host.video.webviewOpenSession', {
+      partition: 'douyin',
+      url: 'https://www.douyin.com/',
+      title: '登录抖音',
+      expectedCookies: ['sessionid', 'sessionid_ss']
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({ id: 'open-ok', result: { status: 'authenticated' } });
+
+    send('open-bad-partition', 'host.video.webviewOpenSession', {
+      partition: 'other',
+      url: 'https://www.douyin.com/'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'open-bad-partition',
+      error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+
+    send('extract-ok', 'host.video.webviewExtractMedia', {
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/7710637619499093258',
+      profile: 'douyin-video',
+      timeoutMs: 15000
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'extract-ok',
+      result: {
+        status: 'ok',
+        title: '测试视频',
+        mediaUrl: 'https://v26-web.douyinvod.com/video/test.mp4'
+      }
+    });
+
+    send('extract-auth', 'host.video.webviewExtractMedia', {
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/auth',
+      profile: 'douyin-video'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'extract-auth',
+      result: { status: 'auth_required', message: '请先登录抖音' }
+    });
+
+    send('extract-float-timeout', 'host.video.webviewExtractMedia', {
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/123',
+      profile: 'douyin-video',
+      timeoutMs: 1234.5
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'extract-float-timeout',
+      error: { data: { code: 'HOST_INVALID_PARAMS' } }
+    });
+
+    send('extract-bad-media', 'host.video.webviewExtractMedia', {
+      partition: 'douyin',
+      url: 'https://www.douyin.com/video/evil-media',
+      profile: 'douyin-video'
+    });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({
+      id: 'extract-bad-media',
+      error: { data: { code: 'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID' } }
+    });
+
+    send('clear-ok', 'host.video.webviewClearSession', { partition: 'douyin' });
+    await flush();
+    expect(port.sent.at(-1)).toMatchObject({ id: 'clear-ok', result: { cleared: true } });
+    expect(clearVideoWebviewSession).toHaveBeenCalledWith('douyin');
+
+    // Unavailable callback returns HOST_VIDEO_WEBVIEW_UNAVAILABLE
+    const unavailablePort = new FakePort();
+    createPluginHostSession({
+      app: videoApp,
+      port: unavailablePort,
+      theme: () => 'dark',
+      notify: vi.fn(),
+      saveFile: vi.fn()
+    });
+    unavailablePort.receive({
+      jsonrpc: '2.0',
+      id: 'u-hs',
+      apiVersion: '2.0',
+      appId: videoApp.appId,
+      method: 'host.handshake',
+      params: {}
+    });
+    await flush();
+    unavailablePort.receive({
+      jsonrpc: '2.0',
+      id: 'u-clear',
+      apiVersion: '2.0',
+      appId: videoApp.appId,
+      method: 'host.video.webviewClearSession',
+      params: { partition: 'douyin' }
+    });
+    await flush();
+    expect(unavailablePort.sent.at(-1)).toMatchObject({
+      id: 'u-clear',
+      error: { data: { code: 'HOST_VIDEO_WEBVIEW_UNAVAILABLE' } }
+    });
+  });
+
 });

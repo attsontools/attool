@@ -181,6 +181,23 @@ type SessionOptions = {
   pickAiAttachment?(): Promise<HostAiAttachment | null>;
   copyText?(text: string): Promise<void>;
   openExternal?(url: string): Promise<void>;
+  openVideoDownloadedFile?(path: string): Promise<void>;
+  revealVideoDownloadedFile?(path: string): Promise<void>;
+  createVideoPreviewStream?(input: { url: string; platform?: string }): Promise<unknown>;
+  releaseVideoPreviewStream?(streamId: string): Promise<void>;
+  openVideoWebviewSession?(input: {
+    partition: 'douyin';
+    url: string;
+    title?: string;
+    expectedCookies?: string[];
+  }): Promise<unknown>;
+  extractVideoWebviewMedia?(input: {
+    partition: 'douyin';
+    url: string;
+    profile: 'douyin-video';
+    timeoutMs?: number;
+  }): Promise<unknown>;
+  clearVideoWebviewSession?(partition: 'douyin'): Promise<void>;
   requestNativeService?(method: string, params: unknown): Promise<unknown>;
   pickImageSelection?(kind: 'files' | 'directory' | 'save', params: unknown): Promise<unknown>;
   frameOrigin?: string;
@@ -691,6 +708,132 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         return dispatchTemplateRequest(request);
       case 'host.video.extract':
         return dispatchVideoRequest(request);
+      case 'host.video.openDownloadedFile': {
+        requirePermission('host.video.extract');
+        if (!options.openVideoDownloadedFile) {
+          throw new RpcDispatchError('HOST_VIDEO_FILE_OPEN_UNAVAILABLE', 'Video file opener is unavailable');
+        }
+        const params = exactRecord(request.params, ['path'], 'params');
+        const filePath = requiredString(params.path, 'path', 4096);
+        try {
+          await options.openVideoDownloadedFile(filePath);
+          return { opened: true };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.revealDownloadedFile': {
+        requirePermission('host.video.extract');
+        if (!options.revealVideoDownloadedFile) {
+          throw new RpcDispatchError('HOST_VIDEO_FILE_REVEAL_UNAVAILABLE', 'Video file reveal is unavailable');
+        }
+        const params = exactRecord(request.params, ['path'], 'params');
+        const filePath = requiredString(params.path, 'path', 4096);
+        try {
+          await options.revealVideoDownloadedFile(filePath);
+          return { revealed: true };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.createPreviewStream': {
+        requirePermission('host.video.extract');
+        if (!options.createVideoPreviewStream || !options.frameOrigin) {
+          throw new RpcDispatchError(
+            'HOST_VIDEO_PREVIEW_UNAVAILABLE',
+            'Video preview stream is unavailable'
+          );
+        }
+        const params = validateVideoPreviewParams(request.params);
+        try {
+          const raw = asRecord(await options.createVideoPreviewStream(params));
+          const streamId = requiredString(raw.streamId, 'streamId', 128);
+          const streamUrl = requiredString(raw.streamUrl, 'streamUrl', 4096);
+          let parsed: URL;
+          try {
+            parsed = new URL(streamUrl);
+          } catch {
+            throw new RpcDispatchError('HOST_VIDEO_PREVIEW_INVALID', 'Preview stream URL is invalid');
+          }
+          if (parsed.origin !== options.frameOrigin || !parsed.pathname.includes('/__host_streams/')) {
+            throw new RpcDispatchError('HOST_VIDEO_PREVIEW_INVALID', 'Preview stream origin is invalid');
+          }
+          return { streamId, streamUrl };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.releasePreviewStream': {
+        requirePermission('host.video.extract');
+        if (!options.releaseVideoPreviewStream) {
+          throw new RpcDispatchError(
+            'HOST_VIDEO_PREVIEW_UNAVAILABLE',
+            'Video preview stream release is unavailable'
+          );
+        }
+        const params = exactRecord(request.params, ['streamId'], 'params');
+        const streamId = requiredString(params.streamId, 'streamId', 128);
+        try {
+          await options.releaseVideoPreviewStream(streamId);
+          return { released: true };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.webviewOpenSession': {
+        requirePermission('host.video.extract');
+        if (!options.openVideoWebviewSession) {
+          throw new RpcDispatchError(
+            'HOST_VIDEO_WEBVIEW_UNAVAILABLE',
+            'Video external webview is unavailable'
+          );
+        }
+        const params = validateVideoWebviewOpenParams(request.params);
+        try {
+          const raw = asRecord(await options.openVideoWebviewSession(params));
+          const status = raw.status;
+          if (status !== 'authenticated' && status !== 'updated' && status !== 'cancelled') {
+            throw new RpcDispatchError(
+              'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID',
+              'Video webview session status is invalid'
+            );
+          }
+          return { status };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.webviewExtractMedia': {
+        requirePermission('host.video.extract');
+        if (!options.extractVideoWebviewMedia) {
+          throw new RpcDispatchError(
+            'HOST_VIDEO_WEBVIEW_UNAVAILABLE',
+            'Video external webview is unavailable'
+          );
+        }
+        const params = validateVideoWebviewExtractParams(request.params);
+        try {
+          return validateVideoWebviewExtractResponse(await options.extractVideoWebviewMedia(params));
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
+      case 'host.video.webviewClearSession': {
+        requirePermission('host.video.extract');
+        if (!options.clearVideoWebviewSession) {
+          throw new RpcDispatchError(
+            'HOST_VIDEO_WEBVIEW_UNAVAILABLE',
+            'Video external webview is unavailable'
+          );
+        }
+        const partition = validateVideoWebviewClearParams(request.params);
+        try {
+          await options.clearVideoWebviewSession(partition);
+          return { cleared: true };
+        } catch (reason) {
+          throw serviceError(reason);
+        }
+      }
       case 'host.network.diagnostics':
         return dispatchNetworkRequest(request);
       case 'host.ai.pickAttachment': {
@@ -849,6 +992,17 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
     }
     const params = asRecord(request.params);
     const method = requiredString(params.method, 'method', 128);
+    if (!Object.prototype.hasOwnProperty.call(params, 'params')) throw invalidParams('params');
+
+    if (method === 'video.media.download') {
+      const downloadParams = validateVideoDownloadParams(params.params);
+      try {
+        return await options.requestNativeService(method, downloadParams);
+      } catch (reason) {
+        throw serviceError(reason);
+      }
+    }
+
     const allowedHosts = VIDEO_EXTRACT_HOSTS[method];
     if (!allowedHosts) {
       throw new RpcDispatchError(
@@ -857,7 +1011,6 @@ export function createPluginHostSession(options: SessionOptions): PluginHostSess
         -32003
       );
     }
-    if (!Object.prototype.hasOwnProperty.call(params, 'params')) throw invalidParams('params');
     const serviceParams = asRecord(params.params);
     const allowedParams = method === 'video.youtube.extract'
       ? new Set(['url', 'proxy'])
@@ -1617,6 +1770,227 @@ function optionalString(value: unknown, field: string, maxLength: number): strin
 function requiredBoolean(value: unknown, field: string): boolean {
   if (typeof value !== 'boolean') throw invalidParams(field);
   return value;
+}
+
+const VIDEO_SAFE_TAG_RE = /^[a-z0-9_-]{1,32}$/;
+const VIDEO_COOKIE_NAME_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
+
+function validateCredentialFreeHttpsUrl(value: unknown, field: string): string {
+  const url = requiredString(value, field, 8192);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw invalidParams(field);
+  }
+  if (
+    parsed.protocol !== 'https:'
+    || parsed.username.length > 0
+    || parsed.password.length > 0
+  ) {
+    throw invalidParams(field);
+  }
+  return url;
+}
+
+function validateVideoWebviewOpenParams(value: unknown): {
+  partition: 'douyin';
+  url: string;
+  title?: string;
+  expectedCookies?: string[];
+} {
+  const record = exactRecord(value, ['partition', 'url', 'title', 'expectedCookies'], 'params');
+  if (record.partition !== 'douyin') {
+    throw invalidParams('params.partition');
+  }
+  const url = validateCredentialFreeHttpsUrl(record.url, 'params.url');
+  const clean: {
+    partition: 'douyin';
+    url: string;
+    title?: string;
+    expectedCookies?: string[];
+  } = { partition: 'douyin', url };
+  if (record.title !== undefined) {
+    if (typeof record.title !== 'string' || [...record.title].length > 120) {
+      throw invalidParams('params.title');
+    }
+    clean.title = record.title;
+  }
+  if (record.expectedCookies !== undefined) {
+    if (!Array.isArray(record.expectedCookies) || record.expectedCookies.length > 16) {
+      throw invalidParams('params.expectedCookies');
+    }
+    const cookies: string[] = [];
+    for (const item of record.expectedCookies) {
+      if (typeof item !== 'string' || !VIDEO_COOKIE_NAME_RE.test(item)) {
+        throw invalidParams('params.expectedCookies');
+      }
+      cookies.push(item);
+    }
+    clean.expectedCookies = cookies;
+  }
+  return clean;
+}
+
+function validateVideoWebviewExtractParams(value: unknown): {
+  partition: 'douyin';
+  url: string;
+  profile: 'douyin-video';
+  timeoutMs?: number;
+} {
+  const record = exactRecord(value, ['partition', 'url', 'profile', 'timeoutMs'], 'params');
+  if (record.partition !== 'douyin') {
+    throw invalidParams('params.partition');
+  }
+  if (record.profile !== 'douyin-video') {
+    throw invalidParams('params.profile');
+  }
+  const url = validateCredentialFreeHttpsUrl(record.url, 'params.url');
+  const clean: {
+    partition: 'douyin';
+    url: string;
+    profile: 'douyin-video';
+    timeoutMs?: number;
+  } = { partition: 'douyin', url, profile: 'douyin-video' };
+  if (record.timeoutMs !== undefined) {
+    if (
+      typeof record.timeoutMs !== 'number'
+      || !Number.isSafeInteger(record.timeoutMs)
+      || record.timeoutMs <= 0
+    ) {
+      throw invalidParams('params.timeoutMs');
+    }
+    clean.timeoutMs = record.timeoutMs;
+  }
+  return clean;
+}
+
+function validateVideoWebviewClearParams(value: unknown): 'douyin' {
+  const record = exactRecord(value, ['partition'], 'params');
+  if (record.partition !== 'douyin') {
+    throw invalidParams('params.partition');
+  }
+  return 'douyin';
+}
+
+function validateVideoWebviewExtractResponse(value: unknown):
+  | { status: 'ok'; title: string; mediaUrl: string }
+  | { status: 'auth_required'; message: string } {
+  const raw = asRecord(value);
+  if (raw.status === 'ok') {
+    if (typeof raw.title !== 'string' || typeof raw.mediaUrl !== 'string' || raw.mediaUrl.length > 8192) {
+      throw new RpcDispatchError(
+        'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID',
+        'Video webview extraction response is invalid'
+      );
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(raw.mediaUrl);
+    } catch {
+      throw new RpcDispatchError(
+        'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID',
+        'Video webview extraction media URL is invalid'
+      );
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || parsed.username.length > 0
+      || parsed.password.length > 0
+    ) {
+      throw new RpcDispatchError(
+        'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID',
+        'Video webview extraction media URL is not allowed'
+      );
+    }
+    return { status: 'ok', title: raw.title, mediaUrl: raw.mediaUrl };
+  }
+  if (raw.status === 'auth_required' && typeof raw.message === 'string') {
+    return { status: 'auth_required', message: raw.message };
+  }
+  throw new RpcDispatchError(
+    'HOST_VIDEO_WEBVIEW_RESPONSE_INVALID',
+    'Video webview extraction response is invalid'
+  );
+}
+
+function validateVideoPreviewParams(value: unknown): { url: string; platform?: string } {
+  const record = asRecord(value);
+  const allowedKeys = new Set(['url', 'platform']);
+  if (Object.keys(record).some((key) => !allowedKeys.has(key))) {
+    throw invalidParams('params');
+  }
+  const url = requiredString(record.url, 'params.url', 8192);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw invalidParams('params.url');
+  }
+  if (
+    parsed.protocol !== 'https:'
+    || parsed.username.length > 0
+    || parsed.password.length > 0
+  ) {
+    throw invalidParams('params.url');
+  }
+  if (record.platform !== undefined) {
+    if (typeof record.platform !== 'string' || !VIDEO_SAFE_TAG_RE.test(record.platform)) {
+      throw invalidParams('params.platform');
+    }
+    return { url, platform: record.platform };
+  }
+  return { url };
+}
+
+function validateVideoDownloadParams(value: unknown): { items: Array<Record<string, unknown>> } {
+  const record = exactRecord(value, ['items'], 'params');
+  if (!Array.isArray(record.items) || record.items.length === 0 || record.items.length > 100) {
+    throw invalidParams('params.items');
+  }
+  const items = record.items.map((rawItem, index) => {
+    const field = `params.items[${index}]`;
+    const item = asRecord(rawItem);
+    const allowedKeys = new Set(['url', 'filenameHint', 'platform', 'kind']);
+    if (Object.keys(item).some((key) => !allowedKeys.has(key))) {
+      throw invalidParams(field);
+    }
+    const url = requiredString(item.url, `${field}.url`, 8192);
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw invalidParams(`${field}.url`);
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || parsed.username.length > 0
+      || parsed.password.length > 0
+    ) {
+      throw invalidParams(`${field}.url`);
+    }
+    const clean: Record<string, unknown> = { url };
+    if (item.filenameHint !== undefined) {
+      if (typeof item.filenameHint !== 'string' || item.filenameHint.length > 256) {
+        throw invalidParams(`${field}.filenameHint`);
+      }
+      clean.filenameHint = item.filenameHint;
+    }
+    if (item.platform !== undefined) {
+      if (typeof item.platform !== 'string' || !VIDEO_SAFE_TAG_RE.test(item.platform)) {
+        throw invalidParams(`${field}.platform`);
+      }
+      clean.platform = item.platform;
+    }
+    if (item.kind !== undefined) {
+      if (typeof item.kind !== 'string' || !VIDEO_SAFE_TAG_RE.test(item.kind)) {
+        throw invalidParams(`${field}.kind`);
+      }
+      clean.kind = item.kind;
+    }
+    return clean;
+  });
+  return { items };
 }
 
 function validateHttpUrl(

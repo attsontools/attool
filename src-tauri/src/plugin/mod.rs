@@ -14,6 +14,13 @@ pub mod protocol;
 pub mod remote_install;
 
 pub mod shortcuts;
+mod video_host;
+mod video_stream;
+pub(crate) mod video_webview;
 
 mod image_contract;
 mod image_selection;
+
+pub(crate) fn is_external_webview_label(label: &str) -> bool {
+    label.starts_with(video_webview::EXTERNAL_WEBVIEW_LABEL_PREFIX)
+}

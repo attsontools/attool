@@ -1174,11 +1174,23 @@ impl NativeServiceRuntime {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub async fn request(
         &self,
         app_id: &str,
         method: &str,
         params: Value,
+    ) -> Result<Value, NativeServiceError> {
+        self.request_with_download_dir(app_id, method, params, None)
+            .await
+    }
+
+    pub async fn request_with_download_dir(
+        &self,
+        app_id: &str,
+        method: &str,
+        params: Value,
+        download_dir: Option<&Path>,
     ) -> Result<Value, NativeServiceError> {
         self.ensure_host_open()?;
         if app_id == "com.attson.image" || method.starts_with("image.") {
@@ -1199,6 +1211,15 @@ impl NativeServiceRuntime {
                 format!("Plugin does not declare {permission}"),
             ));
         }
+        let params = if method == "video.media.download" {
+            let dir = download_dir.ok_or_else(|| {
+                NativeServiceError::new("DOWNLOAD_DIR_UNAVAILABLE", "无法定位系统下载目录")
+            })?;
+            super::video_host::prepare_download_params(params, dir)
+                .map_err(|error| NativeServiceError::new(error.code, error.message))?
+        } else {
+            params
+        };
         let client = self
             .clients
             .lock()
@@ -1446,12 +1467,20 @@ pub async fn plugin_connect_native_service(
 
 #[tauri::command]
 pub async fn plugin_native_service_request(
+    app: AppHandle,
     app_id: String,
     method: String,
     params: Value,
     runtime: State<'_, NativeServiceRuntime>,
 ) -> Result<Value, NativeServiceError> {
-    runtime.request(&app_id, &method, params).await
+    let download_dir = if method == "video.media.download" {
+        super::video_host::resolve_download_dir(&app).ok()
+    } else {
+        None
+    };
+    runtime
+        .request_with_download_dir(&app_id, &method, params, download_dir.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -2001,7 +2030,8 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
         | "video.douyin.extract"
         | "video.xhs.extract"
         | "video.bilibili.extract"
-        | "video.youtube.extract" => Ok("host.video.extract"),
+        | "video.youtube.extract"
+        | "video.media.download" => Ok("host.video.extract"),
         "network.ping" | "network.ports.check" | "network.dns.resolve" => {
             Ok("host.network.diagnostics")
         }
@@ -2401,6 +2431,9 @@ fn request_timeout(method: &str, params: &Value) -> Duration {
             .clamp(200, 15_000);
         let batches = port_count.div_ceil(32);
         return Duration::from_millis(batches * timeout_ms + 10_000);
+    }
+    if method == "video.media.download" {
+        return Duration::from_secs(600);
     }
     if matches!(
         method,
@@ -3333,9 +3366,14 @@ mod tests {
             "video.xhs.extract",
             "video.bilibili.extract",
             "video.youtube.extract",
+            "video.media.download",
         ] {
             assert_eq!(required_permission(method).unwrap(), "host.video.extract");
         }
+        assert_eq!(
+            request_timeout("video.media.download", &json!({})),
+            Duration::from_secs(600)
+        );
         assert!(required_permission("video.process.spawn").is_err());
         assert!(required_permission("video.youtube.download").is_err());
     }

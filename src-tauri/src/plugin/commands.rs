@@ -11,7 +11,7 @@ use std::fs;
 use base64::Engine;
 use ed25519_dalek::VerifyingKey;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 #[tauri::command]
@@ -256,6 +256,58 @@ pub struct CatalogInstallResult {
 }
 
 impl PluginRuntime {
+    pub(super) fn authorize_permission(
+        &self,
+        app_id: &str,
+        permission: &str,
+    ) -> Result<(), PluginCommandError> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| PluginCommandError::new("HOST_INTERNAL_ERROR", "插件状态锁异常"))?;
+        let plugins = store
+            .list()
+            .map_err(|error| PluginCommandError::new(error.code, error.message))?;
+        let Some(plugin) = plugins.into_iter().find(|item| item.app_id == app_id) else {
+            return Err(PluginCommandError::new(
+                "HOST_PERMISSION_DENIED",
+                "目标插件未安装",
+            ));
+        };
+        if !plugin.enabled
+            || !plugin
+                .permissions
+                .iter()
+                .any(|declared| declared == permission)
+        {
+            return Err(PluginCommandError::new(
+                "HOST_PERMISSION_DENIED",
+                format!("插件缺少所需权限：{permission}"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_frame_stream(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        verified: super::video_stream::VerifiedPreviewStream,
+    ) -> Result<super::video_stream::PreviewStreamHandle, PluginCommandError> {
+        self.frame_sessions
+            .register_stream(session_id, app_id, verified)
+    }
+
+    pub(super) fn release_frame_stream(
+        &self,
+        session_id: &str,
+        app_id: &str,
+        stream_id: &str,
+    ) -> Result<(), PluginCommandError> {
+        self.frame_sessions
+            .release_stream(session_id, app_id, stream_id)
+    }
+
     pub fn p0(store: PluginStore) -> Result<Self, String> {
         let key = VerifyingKey::from_bytes(&P0_TEST_PUBLIC_KEY)
             .map_err(|error| format!("invalid P0 plugin public key: {error}"))?;
@@ -1633,6 +1685,164 @@ pub async fn plugin_release_frame_resource(
 }
 
 #[tauri::command]
+pub async fn plugin_video_open_downloaded_file(
+    app: AppHandle,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    path: String,
+) -> Result<(), super::video_host::VideoHostError> {
+    super::video_host::open_downloaded_file(
+        &app,
+        &runtime,
+        &auxiliary,
+        &window,
+        &app_id,
+        &session_id,
+        &path,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_reveal_downloaded_file(
+    app: AppHandle,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    path: String,
+) -> Result<(), super::video_host::VideoHostError> {
+    super::video_host::reveal_downloaded_file(
+        &app,
+        &runtime,
+        &auxiliary,
+        &window,
+        &app_id,
+        &session_id,
+        &path,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_create_preview_stream(
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    url: String,
+    platform: Option<String>,
+) -> Result<super::video_stream::PreviewStreamHandle, super::video_host::VideoHostError> {
+    super::video_host::create_preview_stream(
+        &runtime,
+        &auxiliary,
+        &window,
+        &app_id,
+        &session_id,
+        &url,
+        platform,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_release_preview_stream(
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    stream_id: String,
+) -> Result<(), super::video_host::VideoHostError> {
+    super::video_host::release_preview_stream(
+        &runtime,
+        &auxiliary,
+        &window,
+        &app_id,
+        &session_id,
+        &stream_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_webview_open_session(
+    app: AppHandle,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    webview_runtime: State<'_, super::video_webview::VideoWebviewRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    request: super::video_webview::WebviewSessionOpenRequest,
+) -> Result<super::video_webview::WebviewSessionOpenResult, super::video_host::VideoHostError> {
+    super::video_host::webview_open_session(
+        &app,
+        &runtime,
+        &auxiliary,
+        &webview_runtime,
+        &window,
+        &app_id,
+        &session_id,
+        request,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_webview_extract_media(
+    app: AppHandle,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    webview_runtime: State<'_, super::video_webview::VideoWebviewRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    request: super::video_webview::WebviewExtractRequest,
+) -> Result<super::video_webview::WebviewExtractResult, super::video_host::VideoHostError> {
+    super::video_host::webview_extract_media(
+        &app,
+        &runtime,
+        &auxiliary,
+        &webview_runtime,
+        &window,
+        &app_id,
+        &session_id,
+        request,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn plugin_video_webview_clear_session(
+    app: AppHandle,
+    runtime: State<'_, PluginRuntime>,
+    auxiliary: State<'_, AuxiliaryWindowRuntime>,
+    webview_runtime: State<'_, super::video_webview::VideoWebviewRuntime>,
+    window: tauri::WebviewWindow,
+    app_id: String,
+    session_id: String,
+    partition: String,
+) -> Result<(), super::video_host::VideoHostError> {
+    super::video_host::webview_clear_session(
+        &app,
+        &runtime,
+        &auxiliary,
+        &webview_runtime,
+        &window,
+        &app_id,
+        &session_id,
+        &partition,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn plugin_create_probe_frame_session(
     operation_id: String,
     entry: Option<String>,
@@ -1755,6 +1965,20 @@ pub async fn plugin_uninstall(
         return Err(error);
     }
     close_auxiliary_windows_observed(&auxiliary_windows, &app, &restore_app_id);
+    if delete_data {
+        if let Some(webview_runtime) = app.try_state::<super::video_webview::VideoWebviewRuntime>()
+        {
+            if let Err(error) = webview_runtime
+                .remove_app_sessions(&app, &restore_app_id)
+                .await
+            {
+                eprintln!(
+                    "cannot remove video webview sessions for {restore_app_id}: {} {}",
+                    error.code, error.message
+                );
+            }
+        }
+    }
     Ok(())
 }
 

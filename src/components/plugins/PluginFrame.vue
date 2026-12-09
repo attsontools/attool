@@ -273,6 +273,52 @@ function handleLoad() {
     pickAiAttachment,
     copyText: writeText,
     openExternal,
+    openVideoDownloadedFile: (path: string) => invoke('plugin_video_open_downloaded_file', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      path
+    }),
+    revealVideoDownloadedFile: (path: string) => invoke('plugin_video_reveal_downloaded_file', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      path
+    }),
+    createVideoPreviewStream: (input: { url: string; platform?: string }) => invoke('plugin_video_create_preview_stream', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      url: input.url,
+      platform: input.platform ?? null
+    }),
+    releaseVideoPreviewStream: (streamId: string) => invoke('plugin_video_release_preview_stream', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      streamId
+    }),
+    openVideoWebviewSession: (request: {
+      partition: 'douyin';
+      url: string;
+      title?: string;
+      expectedCookies?: string[];
+    }) => invoke('plugin_video_webview_open_session', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      request
+    }),
+    extractVideoWebviewMedia: (request: {
+      partition: 'douyin';
+      url: string;
+      profile: 'douyin-video';
+      timeoutMs?: number;
+    }) => invoke('plugin_video_webview_extract_media', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      request
+    }),
+    clearVideoWebviewSession: (partition: 'douyin') => invoke('plugin_video_webview_clear_session', {
+      appId: props.app.appId,
+      sessionId: resourceSession.sessionId,
+      partition
+    }),
     activateApp: props.activateApp,
     openAuxiliaryWindow: (input: HostUiOpenRequest) => invoke('plugin_open_auxiliary_window', {
       appId: props.app.appId, windowId: input.windowId, payload: input.payload,
