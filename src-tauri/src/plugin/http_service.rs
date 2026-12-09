@@ -556,12 +556,6 @@ impl NativeServiceRuntime {
             };
         }
         let endpoint = read_endpoint(&endpoint_path)?;
-        if endpoint.service_version != plugin.version {
-            return Err(owner_unverified(format!(
-                "Running Native service version {} is not the installed plugin version {}",
-                endpoint.service_version, plugin.version
-            )));
-        }
         let lock_path = data_directory.join("service.lock");
         let lease = read_service_lease(&lock_path)?;
         if lease.token != endpoint.token {
@@ -573,6 +567,23 @@ impl NativeServiceRuntime {
             return Err(owner_unverified(
                 "Native service lease points to the AT Tool host process",
             ));
+        }
+        if !connection_verified
+            && !self
+                .external_processes
+                .is_running(lease.pid)
+                .map_err(|error| {
+                    owner_unverified(format!("Cannot inspect Native service process: {error}"))
+                })?
+        {
+            cleanup_stopped_service_files(&endpoint_path, &lock_path, &endpoint.token)?;
+            return Ok(());
+        }
+        if endpoint.service_version != plugin.version {
+            return Err(owner_unverified(format!(
+                "Running Native service version {} is not the installed plugin version {}",
+                endpoint.service_version, plugin.version
+            )));
         }
         if !connection_verified {
             let verification = ServiceClient::connect(
@@ -4272,6 +4283,49 @@ mod tests {
         assert!(!data_directory.join("service.lock").exists());
         assert!(!runtime.is_connected("com.attson.http"));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn replacement_cleans_stale_state_for_a_dead_old_service_version() {
+        let directory = tempdir().unwrap();
+        let store_root = directory.path().join("plugins");
+        let store = native_service_store(&store_root, b"signed-service", b"signed-service");
+        let service_path = store_root.join("apps/com.attson.http/0.1.0-alpha.0/native/service");
+        let data_directory = directory.path().join("http");
+        std::fs::create_dir_all(&data_directory).unwrap();
+        let endpoint_path = data_directory.join("service.endpoint.json");
+        std::fs::write(
+            &endpoint_path,
+            serde_json::to_vec(&json!({
+                "port": 9,
+                "token": "secret-token",
+                "serviceVersion": "0.0.9"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let lock_path = data_directory.join("service.lock");
+        std::fs::write(&lock_path, "secret-token\n4242").unwrap();
+        let process_control = Arc::new(ExternalTestProcessControl {
+            executable: service_path,
+            running: AtomicBool::new(false),
+            stops: AtomicUsize::new(0),
+        });
+        let runtime = NativeServiceRuntime::with_process_control(
+            store,
+            directory.path().to_path_buf(),
+            Arc::new(NoopEventSink),
+            process_control.clone(),
+        );
+
+        runtime
+            .disconnect_for_replacement("com.attson.http")
+            .await
+            .unwrap();
+
+        assert_eq!(process_control.stops.load(Ordering::SeqCst), 0);
+        assert!(!endpoint_path.exists());
+        assert!(!lock_path.exists());
     }
 
     #[tokio::test]
