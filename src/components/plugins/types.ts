@@ -172,7 +172,13 @@ export interface DevelopmentPreview {
   package: InspectedPluginPackage;
 }
 
+export type DropPreview =
+  | { kind: 'official'; ticket: string; package: InspectedPluginPackage }
+  | { kind: 'development'; preview: DevelopmentPreview };
+
 export interface PluginApi {
+  previewDrop(file: File): Promise<DropPreview>;
+  cancelDrop(id: string): Promise<void>;
   developerMode(): Promise<boolean>;
   setDeveloperMode(enabled: boolean): Promise<void>;
   previewDevelopment(path: string): Promise<DevelopmentPreview>;

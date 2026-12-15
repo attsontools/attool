@@ -26,6 +26,7 @@ import {
   catalogRowVersion,
   permissionConfirmationComplete
 } from './catalogMerge';
+import { droppedPackage } from './packageDrop';
 import { developmentIdentity, manifestId } from './development';
 import { applicationDisplayName } from './applicationDisplayName';
 import {
@@ -103,7 +104,7 @@ const batchPermissionsConfirmed = computed(() => batchPlan.value.items.every((it
   permissionConfirmationComplete(item.permissions, acceptedBatchPermissions.value[item.appId] ?? [])
 ));
 const batchActionsUnavailable = computed(() =>
-  batchRunning.value || installing.value || props.store.busyAppIds.value.size > 0 ||
+  batchRunning.value || installing.value || props.store.developerBusy.value || props.store.busyAppIds.value.size > 0 ||
   props.store.catalogLoading.value || props.store.catalogRefreshing.value ||
   props.store.catalogApps.value.some((app) => props.store.operationIsActive(app.appId)) ||
   props.store.apps.value.some((app) => props.store.operationIsActive(app.appId))
@@ -282,19 +283,19 @@ async function refreshCatalog(notify = true) {
 
 let disposed = false;
 
-function cancelDevelopmentPreview() {
-  if (devPreview.value && !installing.value) {
-    void props.store.finishDevelopment(false).catch(() => {});
+function discardPreview() {
+  if (preview.value && !installing.value) {
+    void props.store.discardPreview().catch(() => {});
   }
 }
 
 onBeforeUnmount(() => {
   disposed = true;
-  cancelDevelopmentPreview();
+  discardPreview();
 });
 
 watch(previewOpen, (show) => {
-  if (!show) cancelDevelopmentPreview();
+  if (!show) discardPreview();
 });
 
 async function stopDev() {
@@ -308,23 +309,80 @@ async function stopDev() {
   }
 }
 
+const draggingPackage = ref(false);
+const inspecting = ref(false);
+const packageBusy = computed(() =>
+  batchRunning.value || inspecting.value || installing.value || props.store.developerBusy.value || previewOpen.value
+);
+
+function dragPackage(event: DragEvent) {
+  const types = event.dataTransfer?.types;
+  if (!types?.includes('Files') && !types?.includes('text/uri-list')) return;
+  if (packageBusy.value) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+    return;
+  }
+  draggingPackage.value = true;
+  if (!(event.target instanceof HTMLInputElement && event.target.type === 'file')) event.preventDefault();
+}
+
+function dropPackage(event: DragEvent) {
+  const files = event.dataTransfer?.files;
+  // WebKitGTK can expose only URI types on drop. Let its file input complete the native selection.
+  if (!files?.length && event.target instanceof HTMLInputElement && event.target.type === 'file') {
+    draggingPackage.value = false;
+    return;
+  }
+  event.preventDefault();
+  draggingPackage.value = false;
+  if (files?.length) receivePackage(files);
+}
+
+function receivePackage(files: FileList) {
+  draggingPackage.value = false;
+  if (disposed || packageBusy.value) return;
+  try {
+    void inspectPackage(droppedPackage(files));
+  } catch (error) {
+    message.warning((error as Error).message);
+  }
+}
+
+function inputPackage(event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (input.files?.length) receivePackage(input.files);
+  input.value = '';
+}
+
 async function choosePackage(development = false) {
-  if (batchRunning.value || props.store.developerBusy.value) return;
+  if (packageBusy.value) return;
   const path = await open({
     multiple: false,
     filters: [{ name: 'AT Tool 应用包', extensions: ['atpkg'] }]
   });
-  if (disposed || typeof path !== 'string') return;
-  installPath.value = path;
+  if (!disposed && typeof path === 'string') await inspectPackage(path, development);
+}
+
+async function inspectPackage(source: string | File, development = false) {
+  if (packageBusy.value) return;
+  inspecting.value = true;
   acceptedLocalPermissions.value = [];
+  devTrusted.value = false;
   try {
-    devTrusted.value = false;
-    if (development) await props.store.inspectDevelopment(path);
-    else await props.store.inspect(path);
-    if (disposed) { cancelDevelopmentPreview(); return; }
+    if (typeof source === 'string') {
+      installPath.value = source;
+      if (development) await props.store.inspectDevelopment(source);
+      else await props.store.inspect(source);
+    } else {
+      installPath.value = await props.store.inspectDrop(source);
+    }
+    if (disposed) { discardPreview(); return; }
     previewOpen.value = true;
   } catch {
     // The stable command error is rendered in-page.
+  } finally {
+    inspecting.value = false;
   }
 }
 
@@ -547,15 +605,20 @@ function formatBytes(bytes: number) {
 </script>
 
 <template>
-  <section class="manager">
+  <section class="manager" @dragenter="dragPackage" @dragover="dragPackage" @drop="dropPackage">
+    <div v-show="draggingPackage" class="package-drop">
+      <strong>松开以校验 .atpkg 应用包</strong>
+      <input type="file" title="拖入应用包" multiple tabindex="-1" aria-label="拖入应用包"
+        @click.prevent="draggingPackage = false" @dragleave="draggingPackage = false" @change="inputPackage" />
+    </div>
     <header class="manager-header">
       <div>
         <h2>应用管理</h2>
-        <p>发现官方应用并管理本机安装状态。</p>
+        <p role="status">{{ inspecting ? '正在校验应用包…' : '发现官方应用并管理本机安装状态。' }}</p>
       </div>
       <div class="header-actions">
-        <n-button text :type="store.developerMode.value ? 'primary' : 'default'" @click="emit('settings')">
-          开发者模式{{ store.developerMode.value ? ' · 开' : '' }}
+        <n-button v-if="store.developerMode.value" text type="primary" @click="emit('settings')">
+          开发者模式 · 开
         </n-button>
         <n-tooltip>
           <template #trigger>
@@ -579,7 +642,7 @@ function formatBytes(bytes: number) {
           </template>
           刷新应用目录
         </n-tooltip>
-        <n-button secondary :disabled="batchRunning" :loading="store.developerBusy.value" @click="choosePackage()">
+        <n-button secondary :disabled="packageBusy" @click="choosePackage()">
           <template #icon>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M12 3v12" />
@@ -589,8 +652,8 @@ function formatBytes(bytes: number) {
           </template>
           安装本地应用包
         </n-button>
-        <n-button v-if="store.developerMode.value" secondary :disabled="batchRunning"
-          :loading="store.developerBusy.value" @click="choosePackage(true)">导入开发包</n-button>
+        <n-button v-if="store.developerMode.value" secondary :disabled="packageBusy"
+          @click="choosePackage(true)">导入开发包</n-button>
       </div>
     </header>
 
@@ -895,7 +958,7 @@ function formatBytes(bytes: number) {
             <template v-if="selectedInstalled.development">
               <n-button v-if="selectedInstalled.nativeServiceStatus && selectedInstalled.nativeServiceStatus.state !== 'disconnected'"
                 :loading="store.developerBusy.value" secondary @click="stopDev">停止</n-button>
-              <n-button secondary :loading="store.developerBusy.value" :disabled="batchRunning" @click="choosePackage(true)">重新导入</n-button>
+              <n-button secondary :loading="store.developerBusy.value" :disabled="packageBusy" @click="choosePackage(true)">重新导入</n-button>
               <n-button type="error" secondary :disabled="batchRunning || store.developerBusy.value" @click="requestUninstall">卸载开发版</n-button>
             </template>
             <template v-else-if="selectedInstalled.source === 'plugin'">
@@ -1178,7 +1241,20 @@ function formatBytes(bytes: number) {
 </template>
 
 <style scoped>
-.manager { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.manager { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.package-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-md);
+  color: var(--accent);
+  font-size: var(--fs-lg);
+  background: color-mix(in srgb, var(--bg-overlay) 94%, transparent);
+}
+.package-drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .manager-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .manager-header h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: 0; }
 .manager-header p, .detail-title p, .detail-section p { margin: 3px 0 0; color: var(--text-muted); font-size: var(--fs-xs); }

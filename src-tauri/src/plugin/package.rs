@@ -200,11 +200,7 @@ where
     deserializer.deserialize_map(AuxiliaryWindowsVisitor)
 }
 
-pub fn inspect_package(
-    path: &Path,
-    environment: &HostEnvironment,
-    trusted_keys: &HashMap<String, VerifyingKey>,
-) -> Result<InspectedPackage, PackageError> {
+fn open_manifest(path: &Path) -> Result<(ZipArchive<File>, Vec<u8>, Manifest), PackageError> {
     let file = File::open(path).map_err(|error| {
         PackageError::new(
             "PLUGIN_PACKAGE_READ_FAILED",
@@ -218,13 +214,27 @@ pub fn inspect_package(
         )
     })?;
     let manifest_bytes = read_entry(&mut archive, "manifest.json", MAX_MANIFEST_BYTES)?;
-    let signature_bytes = read_entry(&mut archive, "manifest.sig", MAX_SIGNATURE_BYTES)?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes).map_err(|error| {
         PackageError::new(
             "PLUGIN_MANIFEST_INVALID",
             format!("Invalid manifest: {error}"),
         )
     })?;
+    Ok((archive, manifest_bytes, manifest))
+}
+
+// The unverified key ID only selects a verifier. Neither path skips signature checks.
+pub(super) fn declared_publisher_key(path: &Path) -> Result<String, PackageError> {
+    Ok(open_manifest(path)?.2.publisher.key_id)
+}
+
+pub fn inspect_package(
+    path: &Path,
+    environment: &HostEnvironment,
+    trusted_keys: &HashMap<String, VerifyingKey>,
+) -> Result<InspectedPackage, PackageError> {
+    let (mut archive, manifest_bytes, manifest) = open_manifest(path)?;
+    let signature_bytes = read_entry(&mut archive, "manifest.sig", MAX_SIGNATURE_BYTES)?;
     let manifest_value: Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
         PackageError::new(
             "PLUGIN_MANIFEST_INVALID",

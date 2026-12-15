@@ -199,6 +199,7 @@ pub struct PluginRuntime {
     store: Arc<Mutex<PluginStore>>,
     environment: HostEnvironment,
     local_preview: Arc<Mutex<Option<LocalPreview>>>,
+    package_drop: Arc<Mutex<Option<package_drop::Upload>>>,
     development_keys: Arc<HashMap<String, VerifyingKey>>,
     client: reqwest::Client,
     operations: Arc<Mutex<HashMap<String, OperationSnapshot>>>,
@@ -212,6 +213,10 @@ pub struct PluginRuntime {
 #[path = "developer_commands.rs"]
 mod developer_commands;
 pub use developer_commands::*;
+
+#[path = "package_drop.rs"]
+mod package_drop;
+pub use package_drop::*;
 
 struct PendingCatalogInstall {
     prepared: PreparedPlugin,
@@ -324,6 +329,7 @@ impl PluginRuntime {
             store: Arc::new(Mutex::new(store)),
             environment: HostEnvironment::current("2.0.0"),
             local_preview: Default::default(),
+            package_drop: Default::default(),
             development_keys: Arc::new(HashMap::from([
                 ("attool-p0-test".to_string(), key),
                 ("attson-image-test".to_string(), key),
@@ -1511,12 +1517,25 @@ pub async fn plugin_inspect_package(
     window: tauri::WebviewWindow,
 ) -> Result<InspectedPackage, PluginCommandError> {
     developer_commands::main_window(&window)?;
+    inspect_local_package(path, None, &runtime, &catalog).await
+}
+
+async fn inspect_local_package(
+    path: String,
+    upload: Option<tempfile::NamedTempFile>,
+    runtime: &PluginRuntime,
+    catalog: &CatalogRuntime,
+) -> Result<InspectedPackage, PluginCommandError> {
     let apps = catalog.list().await?.ok_or_else(local_package_error)?.apps;
     let selected = path.clone();
     let (snapshot, app_id, digest) = tauri::async_runtime::spawn_blocking(move || {
         use sha2::{Digest, Sha256};
         use std::io::Read;
-        let input = std::fs::File::open(selected).map_err(|_| local_package_error())?;
+        let input = match &upload {
+            Some(file) => file.reopen(),
+            None => std::fs::File::open(selected),
+        }
+        .map_err(|_| local_package_error())?;
         let metadata = input.metadata().map_err(|_| local_package_error())?;
         let size = metadata.len();
         if !metadata.is_file()
@@ -1526,13 +1545,18 @@ pub async fn plugin_inspect_package(
         {
             return Err(local_package_error());
         }
-        let mut snapshot = tempfile::NamedTempFile::new().map_err(|_| local_package_error())?;
-        if std::io::copy(&mut input.take(size + 1), &mut snapshot)
-            .map_err(|_| local_package_error())?
-            != size
-        {
-            return Err(local_package_error());
-        }
+        let snapshot = if let Some(file) = upload {
+            file
+        } else {
+            let mut file = tempfile::NamedTempFile::new().map_err(|_| local_package_error())?;
+            if std::io::copy(&mut input.take(size + 1), &mut file)
+                .map_err(|_| local_package_error())?
+                != size
+            {
+                return Err(local_package_error());
+            }
+            file
+        };
         let mut hash = Sha256::new();
         std::io::copy(
             &mut snapshot.reopen().map_err(|_| local_package_error())?,
@@ -1552,7 +1576,7 @@ pub async fn plugin_inspect_package(
     if plan.artifact.sha256 != digest {
         return Err(local_package_error());
     }
-    let runtime = runtime.inner().clone();
+    let runtime = runtime.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let keys = HashMap::from([(plan.publisher_key_id.clone(), plan.publisher_key)]);
         let package = inspect_package(snapshot.path(), &runtime.environment, &keys)?;
@@ -2437,6 +2461,49 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    #[test]
+    fn package_drop_reads_the_signing_key_from_the_complete_upload_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = fs::read(signed_test_package(directory.path())).unwrap();
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        runtime.append_drop(&id, 0, &bytes[..17]).unwrap();
+        assert!(runtime.append_drop(&id, 18, &bytes[17..]).is_err());
+        assert!(runtime.take_drop("other", 17).is_err());
+        runtime.append_drop(&id, 17, &bytes[17..]).unwrap();
+        let (file, development) = runtime.take_drop(&id, bytes.len() as u64).unwrap();
+        assert!(development);
+        assert!(runtime.take_drop(&id, bytes.len() as u64).is_err());
+        assert!(runtime.preview_development(file.path()).is_err());
+        store.set_developer_mode(true).unwrap();
+        let preview = runtime.preview_development(file.path()).unwrap();
+        let build = runtime.take_development(&preview.token).unwrap();
+        assert_eq!(build.package.app_id, "com.attson.frame-test");
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn package_drop_only_one_concurrent_preview_consumes_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = fs::read(signed_test_package(dir.path())).unwrap();
+        let store = PluginStore::open(dir.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        runtime.append_drop(&id, 0, &bytes).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let winners = std::thread::scope(|scope| {
+            let preview = || {
+                ready.wait();
+                runtime.take_drop(&id, bytes.len() as u64).is_ok()
+            };
+            let other = scope.spawn(preview);
+            usize::from(preview()) + usize::from(other.join().unwrap())
+        });
+        assert_eq!(winners, 1);
+        assert!(store.list().unwrap().is_empty());
     }
 
     #[test]
