@@ -9,6 +9,7 @@ pub mod frame_server;
 mod github_proxy;
 pub mod http_service;
 pub mod install;
+pub(crate) use install::development;
 pub mod package;
 pub mod protocol;
 pub mod remote_install;

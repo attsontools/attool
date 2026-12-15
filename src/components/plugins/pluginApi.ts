@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 
 import type {
   CatalogSnapshot,
+  DevelopmentPreview,
   InstalledPlugin,
   InspectedPluginPackage,
   PluginApi,
@@ -14,6 +15,11 @@ import type {
 
 export function createPluginApi(): PluginApi {
   return {
+    developerMode: () => invoke<boolean>('plugin_developer_mode'),
+    setDeveloperMode: (enabled) => invoke('plugin_set_developer_mode', { enabled }),
+    previewDevelopment: (path) => invoke<DevelopmentPreview>('plugin_preview_development', { path }),
+    finishDevelopment: (token, accept) => invoke<InstalledPlugin | null>('plugin_finish_development', { token, accept }),
+    stopDevelopment: (appId, uninstall) => invoke('plugin_stop_development', { appId, uninstall }),
     inspectPackage: (path) =>
       invoke<InspectedPluginPackage>('plugin_inspect_package', { path }),
     installPackage: (path) =>

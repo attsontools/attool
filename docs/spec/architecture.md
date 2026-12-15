@@ -85,6 +85,14 @@ HTTP、剪贴板与 Aria2 数据分别位于 `${app_data_dir}/http/http.sqlite3`
 - `@attson/plugin-sdk` 定义 manifest、签名 canonical JSON、浏览器 Host bridge 和稳定错误；`atcodec`、`attext`、`atgenerator`、`attime` 与 `atjson` 通过 Vite host alias 在 Standalone Adapter 与 Plugin Adapter 间切换，各自共享独立版和插件版的 Vue UI 与核心逻辑。
 - `athttp` 与 `atclipboard` 同样通过 Vite adapter 复用 UI：独立版直接连接本地 service，插件版经 Host API 2.x 转发到相同 service。两者的生产 `0.1.0-alpha.2` 均已通过五目标 Release、Catalog 安装/升级/回滚和真实 Tauri 验收。
 
+### 开发者模式
+
+- 设置中的开发者模式默认关闭。开启后可在应用管理导入完整的测试签名 `.atpkg`。每个应用 ID 可保留一个正式版和一个开发版，开发入口标为 DEV。开发服务只在手动打开时启动。退出后不会随上次工具恢复，也不注册全局快捷键。
+- 主窗口预览时将候选包复制到私有暂存目录，检查签名、平台、权限合同和文件摘要。开发者须确认权限和来源。一次性确认令牌绑定已校验的内容，取消、替换预览或关闭模式会撤销确认。开发签名使用公开测试密钥，不能证明发布者身份。原生程序以当前系统用户的权限运行，独立目录不提供操作系统沙箱。
+- 普通本地安装使用当前有效 Catalog 中的目标摘要和发布者密钥。旧的测试签名安装会停用，数据保留，开发者可在开发模式中重新导入。`attson-image-test` 仅用于开发版 AT.Image，其余开发应用使用 `attool-p0-test`。
+- `plugins/registry.sqlite3` 中的 `developer_settings` 和 `development_builds` 分别保存开关及开发构建。开发文件位于 `plugins/development/<sha256>`，开发服务使用 `development/native-services/<appId>`。宿主以含摘要的实例键隔离导航、服务、窗口、事件和会话，向 SDK 和原生服务握手时仍使用原始应用 ID 和各自包版本。
+- 重新导入允许同版本不同内容。开发版首次启动失败可恢复上一份已确认的开发包，业务数据不随包回滚。关闭模式会停止开发服务并关闭开发窗口，保留包和测试数据。卸载开发版也保留测试数据。
+
 ### 本地插件联调
 
 - `pnpm tauri:dev` 可读取仓库根目录下被 Git 忽略的 `.attool-plugins.local.json`，将显式配置的 `appId` 映射到插件 `dist-plugin` UI 根目录。启动器把相对路径解析为绝对路径并要求存在 `index.html`，不自动扫描或猜测兄弟仓库。

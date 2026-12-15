@@ -1,10 +1,12 @@
 import { computed, ref } from 'vue';
+import { developmentIdentity, manifestId, sameInstallation } from '../components/plugins/development';
 
 import { createPluginApi } from '../components/plugins/pluginApi';
 import { mergeCatalogApps } from '../components/plugins/catalogMerge';
 import { applicationDisplayName } from '../components/plugins/applicationDisplayName';
 import type {
   CatalogDownloadSettings,
+  DevelopmentPreview,
   CatalogSnapshot,
   InstalledPlugin,
   InspectedPluginPackage,
@@ -73,6 +75,10 @@ function commandError(error: unknown): PluginCommandError {
 
 export function usePluginStore(api: PluginApi = createPluginApi()) {
   const apps = ref<InstalledPlugin[]>([]);
+  const developerMode = ref(false);
+  const developerBusy = ref(false);
+  const developerError = ref<PluginCommandError | null>(null);
+  const developmentPreview = ref<DevelopmentPreview | null>(null);
   const preview = ref<InspectedPluginPackage | null>(null);
   const history = ref<PluginHistoryRecord[]>([]);
   const nativeServiceStatuses = ref<Map<string, NativeServiceStatus>>(new Map());
@@ -129,16 +135,18 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
       .filter((app) => app.enabled)
       .map((app) => {
         const serviceStatus = nativeServiceStatuses.value.get(app.appId);
-        const catalogIcon = catalog.value?.apps.find((item) => item.appId === app.appId)?.icon;
+        const id = manifestId(app.appId);
+        const dev = id !== app.appId;
+        const catalogIcon = catalog.value?.apps.find((item) => item.appId === id)?.icon;
         return {
           id: `plugin:${app.appId}`,
-          name: applicationDisplayName(app),
+          name: applicationDisplayName({ ...app, appId: id }) + (dev ? ' DEV' : ''),
           description: serviceStatus?.state === 'unavailable'
             ? `后台服务不可用 · ${serviceStatus.errorCode ?? 'NATIVE_SERVICE_UNAVAILABLE'}`
             : `${app.publisherName} 提供的独立应用`,
           status: 'ready',
           icon: catalogToolIcon(catalogIcon),
-          group: catalogToolGroup(app.appId),
+          group: dev ? 'development' : catalogToolGroup(app.appId),
           source: 'plugin',
           pluginAppId: app.appId
         } as Tool;
@@ -181,6 +189,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
           error.value = commandError(reason);
         }
       }
+      developerMode.value = await api.developerMode();
       apps.value = await api.listInstalled();
       for (const status of await api.listNativeServiceStatuses()) {
         applyNativeServiceStatus(status);
@@ -251,7 +260,69 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     }
   }
 
+  async function developmentAction<T>(run: () => Promise<T>) {
+    if (developerBusy.value) throw new Error('开发包操作进行中');
+    developerBusy.value = true;
+    developerError.value = null;
+    error.value = null;
+    try {
+      return await run();
+    } catch (reason) {
+      developerError.value = error.value = commandError(reason);
+      throw reason;
+    } finally {
+      developerBusy.value = false;
+    }
+  }
+
+  function setDeveloperMode(enabled: boolean) {
+    return developmentAction(async () => {
+      await api.setDeveloperMode(enabled);
+      developerMode.value = enabled;
+      if (developmentPreview.value) preview.value = null;
+      developmentPreview.value = null;
+      if (!enabled) apps.value = apps.value.filter(app => !developmentIdentity(app.appId));
+      apps.value = await api.listInstalled();
+    });
+  }
+
+  function inspectDevelopment(path: string) {
+    return developmentAction(async () => {
+      developmentPreview.value = await api.previewDevelopment(path);
+      preview.value = developmentPreview.value.package;
+    });
+  }
+
+  function finishDevelopment(accept: boolean) {
+    const pending = developmentPreview.value;
+    if (!pending) return Promise.resolve(null);
+    return developmentAction(async () => {
+      try {
+        const installed = await api.finishDevelopment(pending.token, accept);
+        if (installed) {
+          replaceInstalled(installed);
+          await refreshHistory();
+        }
+        return installed;
+      } finally {
+        preview.value = null;
+        developmentPreview.value = null;
+      }
+    });
+  }
+
+  function stopDevelopment(appId: string, remove: boolean) {
+    return developmentAction(async () => {
+      await api.stopDevelopment(appId, remove);
+      if (remove) {
+        apps.value = apps.value.filter(app => app.appId !== appId);
+        await refreshHistory();
+      }
+    });
+  }
+
   async function inspect(path: string) {
+    if (developmentPreview.value) await finishDevelopment(false);
     error.value = null;
     try {
       preview.value = await api.inspectPackage(path);
@@ -266,7 +337,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     error.value = null;
     try {
       const installed = await api.installPackage(path);
-      apps.value = [...apps.value.filter((app) => app.appId !== installed.appId), installed];
+      replaceInstalled(installed);
       preview.value = null;
       await refreshHistory();
       return installed;
@@ -315,7 +386,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   }
 
   function replaceInstalled(installed: InstalledPlugin) {
-    apps.value = [...apps.value.filter((app) => app.appId !== installed.appId), installed];
+    apps.value = [...apps.value.filter((app) => !sameInstallation(app, installed)), installed];
   }
 
   async function completeCatalogInstall(operationId: string) {
@@ -399,6 +470,14 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
 
   return {
     apps,
+    developerMode,
+    developerBusy,
+    developerError,
+    developmentPreview,
+    setDeveloperMode,
+    inspectDevelopment,
+    finishDevelopment,
+    stopDevelopment,
     nativeServiceStatuses,
     history,
     catalog,

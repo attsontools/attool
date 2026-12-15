@@ -103,6 +103,11 @@ describe('catalogToolGroup', () => {
 
 function fakeApi(): PluginApi {
   return {
+    developerMode: vi.fn().mockResolvedValue(false),
+    setDeveloperMode: vi.fn(),
+    previewDevelopment: vi.fn(),
+    finishDevelopment: vi.fn(),
+    stopDevelopment: vi.fn(),
     inspectPackage: vi.fn(),
     installPackage: vi.fn(),
     listInstalled: vi.fn().mockResolvedValue([{ ...codec }]),
@@ -738,4 +743,36 @@ describe('usePluginStore', () => {
     expect(store.apps.value).toEqual([rolledBack]);
     expect(store.navigationTools.value[0].name).toBe('编码转换');
   });
+});
+
+describe('development installations', () => {
+  it('keeps both routes while replacing only the development build, then hides it on shutdown', async () => {
+    const api = fakeApi();
+    const store = usePluginStore(api);
+    const dev = { ...codec, appId: `dev_${'a'.repeat(64)}_${codec.appId}` };
+    const next = { ...dev, appId: `dev_${'b'.repeat(64)}_${codec.appId}` };
+    vi.mocked(api.listInstalled).mockResolvedValue([codec, dev]);
+    await store.load();
+    expect(store.navigationTools.value.map(tool => tool.group)).toEqual(['utility', 'development']);
+    expect(store.navigationTools.value[1]?.name).toContain('DEV');
+    store.replaceInstalled(next);
+    expect(store.apps.value.map(app => app.appId)).toEqual([codec.appId, next.appId]);
+    vi.mocked(api.listInstalled).mockResolvedValue([codec]);
+    await store.setDeveloperMode(false);
+    expect(store.apps.value).toEqual([codec]);
+    expect(store.developerMode.value).toBe(false);
+  });
+});
+
+it('discards the one-use development approval before an ordinary local preview', async () => {
+  const api = fakeApi();
+  const store = usePluginStore(api);
+  const pkg = { ...codec, targetOs: 'linux', targetArch: 'x86_64', hostApiMin: '1.0.0', hostApiMax: '1.x', files: {} };
+  vi.mocked(api.previewDevelopment).mockResolvedValue({ token: 'single', package: pkg, digest: 'a'.repeat(64) });
+  vi.mocked(api.inspectPackage).mockResolvedValue({ ...pkg, name: 'Official' });
+  await store.inspectDevelopment('test.atpkg');
+  await store.inspect('official.atpkg');
+  expect(api.finishDevelopment).toHaveBeenCalledWith('single', false);
+  expect(store.developmentPreview.value).toBeNull();
+  expect(store.preview.value?.name).toBe('Official');
 });

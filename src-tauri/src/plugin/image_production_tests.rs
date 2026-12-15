@@ -78,7 +78,10 @@ impl ProductionImage {
         assert!(outcomes[0].1.is_ok(), "{:?}", outcomes[0].1);
         let endpoint = read_endpoint(&self.data().join("service.endpoint.json")).unwrap();
         assert_eq!(endpoint.service_version, version);
-        let (plugin, generation, _) = self.runtime.image_context(None).unwrap();
+        let (plugin, generation, _) = self
+            .runtime
+            .image_context("com.attson.image", None)
+            .unwrap();
         assert_eq!(plugin.version, version);
         generation
     }
@@ -86,7 +89,13 @@ impl ProductionImage {
     async fn request(&self, method: &str, params: Value) -> Value {
         let result = self
             .runtime
-            .image_request("production-test-frame", method, params, || true)
+            .image_request(
+                "com.attson.image",
+                "production-test-frame",
+                method,
+                params,
+                || true,
+            )
             .await
             .unwrap();
         assert!(!result
@@ -96,7 +105,10 @@ impl ProductionImage {
     }
 
     fn select(&self, kind: &str, path: &Path) -> String {
-        let (_, generation, _) = self.runtime.image_context(None).unwrap();
+        let (_, generation, _) = self
+            .runtime
+            .image_context("com.attson.image", None)
+            .unwrap();
         self.runtime
             .image_selections
             .lock()
@@ -257,6 +269,7 @@ async fn production_image_processes_selected_files_with_its_packaged_ocr() {
     assert!(image
         .runtime
         .image_request(
+            "com.attson.image",
             "production-test-frame",
             "image.exif.read",
             json!({"inputToken": token}),
@@ -309,6 +322,7 @@ async fn production_image_processes_selected_files_with_its_packaged_ocr() {
         image
             .runtime
             .image_request(
+                "com.attson.image",
                 "production-test-frame",
                 "image.file.preview",
                 json!({"inputToken": stale}),
@@ -381,6 +395,7 @@ async fn production_image_recovers_from_failed_upgrade_and_confirms_retry() {
         image
             .runtime
             .image_request(
+                "com.attson.image",
                 "production-test-frame",
                 "image.file.preview",
                 json!({"inputToken": stale_token}),

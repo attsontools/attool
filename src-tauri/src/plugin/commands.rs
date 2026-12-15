@@ -195,9 +195,11 @@ fn is_safe_dev_relative_path(value: &str) -> bool {
 
 #[derive(Clone)]
 pub struct PluginRuntime {
+    development: Arc<developer_commands::DevelopmentState>,
     store: Arc<Mutex<PluginStore>>,
     environment: HostEnvironment,
-    trusted_keys: Arc<HashMap<String, VerifyingKey>>,
+    local_preview: Arc<Mutex<Option<LocalPreview>>>,
+    development_keys: Arc<HashMap<String, VerifyingKey>>,
     client: reqwest::Client,
     operations: Arc<Mutex<HashMap<String, OperationSnapshot>>>,
     cancellations: Arc<Mutex<HashMap<String, DownloadCancellation>>>,
@@ -206,6 +208,10 @@ pub struct PluginRuntime {
     #[cfg(debug_assertions)]
     dev_ui_roots: Arc<HashMap<String, PathBuf>>,
 }
+
+#[path = "developer_commands.rs"]
+mod developer_commands;
+pub use developer_commands::*;
 
 struct PendingCatalogInstall {
     prepared: PreparedPlugin,
@@ -314,9 +320,14 @@ impl PluginRuntime {
         #[cfg(debug_assertions)]
         let dev_ui_roots = Arc::new(load_dev_ui_roots()?);
         Ok(Self {
+            development: Default::default(),
             store: Arc::new(Mutex::new(store)),
             environment: HostEnvironment::current("2.0.0"),
-            trusted_keys: Arc::new(HashMap::from([("attool-p0-test".to_string(), key)])),
+            local_preview: Default::default(),
+            development_keys: Arc::new(HashMap::from([
+                ("attool-p0-test".to_string(), key),
+                ("attson-image-test".to_string(), key),
+            ])),
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(60))
@@ -353,17 +364,14 @@ impl PluginRuntime {
         Ok(runtime)
     }
 
-    fn inspect(&self, path: PathBuf) -> Result<InspectedPackage, PluginCommandError> {
-        inspect_package(&path, &self.environment, &self.trusted_keys).map_err(Into::into)
-    }
-
+    #[cfg(test)]
     fn install(&self, path: PathBuf) -> Result<InstalledPlugin, PluginCommandError> {
         self.store
             .lock()
             .map_err(|_| {
                 PluginCommandError::new("PLUGIN_STORE_LOCK_FAILED", "Plugin store lock failed")
             })?
-            .install(&path, &self.environment, &self.trusted_keys)
+            .install(&path, &self.environment, &self.development_keys)
             .map_err(Into::into)
     }
 
@@ -388,6 +396,16 @@ impl PluginRuntime {
     }
 
     fn set_enabled(&self, app_id: String, enabled: bool) -> Result<(), PluginCommandError> {
+        if enabled
+            && self.list()?.iter().any(|p| {
+                p.app_id == app_id && self.development_keys.contains_key(&p.publisher_key_id)
+            })
+        {
+            return Err(PluginCommandError::new(
+                "DEVELOPMENT_IMPORT_REQUIRED",
+                "旧测试包已停用，请开启开发者模式并重新导入",
+            ));
+        }
         self.store
             .lock()
             .map_err(|_| {
@@ -1472,15 +1490,85 @@ fn entry_html(asset: PluginAsset) -> Result<String, PluginCommandError> {
     })
 }
 
+struct LocalPreview {
+    path: String,
+    snapshot: tempfile::NamedTempFile,
+    plan: CatalogInstallPlan,
+}
+
+fn local_package_error() -> PluginCommandError {
+    PluginCommandError::new(
+        "PLUGIN_LOCAL_PACKAGE_UNTRUSTED",
+        "请选择当前官方应用目录中的签名包。测试签名包请开启开发者模式后使用「导入开发包」",
+    )
+}
+
 #[tauri::command]
 pub async fn plugin_inspect_package(
     path: String,
     runtime: State<'_, PluginRuntime>,
+    catalog: State<'_, CatalogRuntime>,
+    window: tauri::WebviewWindow,
 ) -> Result<InspectedPackage, PluginCommandError> {
+    developer_commands::main_window(&window)?;
+    let apps = catalog.list().await?.ok_or_else(local_package_error)?.apps;
+    let selected = path.clone();
+    let (snapshot, app_id, digest) = tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let input = std::fs::File::open(selected).map_err(|_| local_package_error())?;
+        let metadata = input.metadata().map_err(|_| local_package_error())?;
+        let size = metadata.len();
+        if !metadata.is_file()
+            || !apps
+                .iter()
+                .any(|a| a.target.as_ref().is_some_and(|t| t.size == size))
+        {
+            return Err(local_package_error());
+        }
+        let mut snapshot = tempfile::NamedTempFile::new().map_err(|_| local_package_error())?;
+        if std::io::copy(&mut input.take(size + 1), &mut snapshot)
+            .map_err(|_| local_package_error())?
+            != size
+        {
+            return Err(local_package_error());
+        }
+        let mut hash = Sha256::new();
+        std::io::copy(
+            &mut snapshot.reopen().map_err(|_| local_package_error())?,
+            &mut hash,
+        )
+        .map_err(|_| local_package_error())?;
+        let digest = hex::encode(hash.finalize());
+        let app = apps
+            .into_iter()
+            .find(|a| a.target.as_ref().is_some_and(|t| t.sha256 == digest))
+            .ok_or_else(local_package_error)?;
+        Ok((snapshot, app.app_id, digest))
+    })
+    .await
+    .map_err(join_error)??;
+    let plan = catalog.install_plan(&app_id).await?;
+    if plan.artifact.sha256 != digest {
+        return Err(local_package_error());
+    }
     let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runtime.inspect(PathBuf::from(path)))
-        .await
-        .map_err(join_error)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let keys = HashMap::from([(plan.publisher_key_id.clone(), plan.publisher_key)]);
+        let package = inspect_package(snapshot.path(), &runtime.environment, &keys)?;
+        validate_package_against_catalog(&package, &plan)?;
+        *runtime
+            .local_preview
+            .lock()
+            .map_err(|_| local_package_error())? = Some(LocalPreview {
+            path,
+            snapshot,
+            plan,
+        });
+        Ok(package)
+    })
+    .await
+    .map_err(join_error)?
 }
 
 #[tauri::command]
@@ -1488,45 +1576,32 @@ pub async fn plugin_install_package(
     path: String,
     runtime: State<'_, PluginRuntime>,
     native_services: State<'_, NativeServiceRuntime>,
-    auxiliary_windows: State<'_, AuxiliaryWindowRuntime>,
-    app: AppHandle,
+    window: tauri::WebviewWindow,
 ) -> Result<InstalledPlugin, PluginCommandError> {
-    let runtime = runtime.inner().clone();
-    let package_path = PathBuf::from(path);
-    let inspect_runtime = runtime.clone();
-    let inspect_path = package_path.clone();
-    let app_id =
-        tauri::async_runtime::spawn_blocking(move || inspect_runtime.inspect(inspect_path))
-            .await
-            .map_err(join_error)??
-            .app_id;
-    let replacing = runtime
-        .list()?
-        .into_iter()
-        .any(|plugin| plugin.app_id == app_id);
-    let was_connected = native_services.is_connected(&app_id);
-    if replacing {
-        native_services.disconnect_for_replacement(&app_id).await?;
-        if let Err(error) = auxiliary_windows.close_for_app(&app, &app_id) {
-            restore_native_service(&native_services, &app_id, was_connected).await;
-            return Err(error.into());
-        }
-    }
-    let worker = runtime.clone();
-    let installed = match tauri::async_runtime::spawn_blocking(move || worker.install(package_path))
-        .await
-        .map_err(join_error)?
-    {
-        Ok(installed) => installed,
-        Err(error) => {
-            restore_native_service(&native_services, &app_id, was_connected).await;
-            return Err(error.into());
-        }
-    };
-    if replacing {
-        close_auxiliary_windows_observed(&auxiliary_windows, &app, &app_id);
-    }
-    if was_connected || should_connect_background(&installed) {
+    developer_commands::main_window(&window)?;
+    let worker = runtime.inner().clone();
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        let local = worker
+            .local_preview
+            .lock()
+            .map_err(|_| local_package_error())?
+            .take()
+            .filter(|p| p.path == path)
+            .ok_or_else(local_package_error)?;
+        let prepared = worker.prepare_catalog_package(
+            local.snapshot.path(),
+            &Uuid::new_v4().to_string(),
+            &local.plan,
+            CatalogOperationMode::Install,
+        )?;
+        let store = worker.store.lock().map_err(|_| local_package_error())?;
+        store
+            .activate_prepared(prepared)
+            .map_err(PluginCommandError::from)
+    })
+    .await
+    .map_err(join_error)??;
+    if should_connect_background(&installed) {
         connect_native_service_observed(&native_services, &installed.app_id).await;
     }
     Ok(installed)
@@ -1578,6 +1653,7 @@ pub async fn plugin_create_frame_session(
     window: tauri::WebviewWindow,
 ) -> Result<FrameSessionDescriptor, PluginCommandError> {
     let runtime = runtime.inner().clone();
+    let _guard = runtime.development_guard(&app_id).await;
     let request = auxiliary.begin_frame(&app_id, &window)?;
     let (entry, main_entry) = {
         let store = runtime.store.lock().map_err(|_| {
@@ -1661,7 +1737,9 @@ pub async fn plugin_release_frame_resource(
     auxiliary
         .authorize_frame_app(&session_id, window.label(), &app_id)
         .map_err(|_| invalid())?;
-    if app_id != "com.attson.image" || !super::frame_resource::valid_id(&resource_id) {
+    if super::development::manifest_id(&app_id) != "com.attson.image"
+        || !super::frame_resource::valid_id(&resource_id)
+    {
         return Err(invalid());
     }
     let plugin = runtime
@@ -1903,6 +1981,12 @@ pub async fn plugin_set_enabled(
     auxiliary_windows: State<'_, AuxiliaryWindowRuntime>,
     app: AppHandle,
 ) -> Result<(), PluginCommandError> {
+    if super::development::identity(&app_id).is_some() {
+        return Err(PluginCommandError::new(
+            "DEVELOPMENT_MANAGED",
+            "请从开发包管理入口操作",
+        ));
+    }
     let was_connected = native_services.is_connected(&app_id);
     if !enabled {
         native_services.disconnect(&app_id).await?;
@@ -1947,6 +2031,12 @@ pub async fn plugin_uninstall(
     auxiliary_windows: State<'_, AuxiliaryWindowRuntime>,
     app: AppHandle,
 ) -> Result<(), PluginCommandError> {
+    if super::development::identity(&app_id).is_some() {
+        return Err(PluginCommandError::new(
+            "DEVELOPMENT_MANAGED",
+            "请从开发包管理入口操作",
+        ));
+    }
     let was_connected = native_services.is_connected(&app_id);
     native_services.disconnect(&app_id).await?;
     if let Err(error) = auxiliary_windows.close_for_app(&app, &app_id) {
@@ -2140,6 +2230,12 @@ pub async fn plugin_confirm_plugin_launch(
     version: String,
     runtime: State<'_, PluginRuntime>,
 ) -> Result<bool, PluginCommandError> {
+    let _guard = runtime.development_guard(&app_id).await;
+    if super::development::identity(&app_id).is_some() {
+        return Ok(runtime
+            .development_store()?
+            .confirm_development(&app_id, &version)?);
+    }
     runtime.confirm_plugin_launch(&app_id, &version)
 }
 
@@ -2152,6 +2248,20 @@ pub async fn plugin_rollback_plugin_launch(
     auxiliary_windows: State<'_, AuxiliaryWindowRuntime>,
     app: AppHandle,
 ) -> Result<Option<InstalledPlugin>, PluginCommandError> {
+    let _guard = runtime.development_guard(&app_id).await;
+    if super::development::identity(&app_id).is_some() {
+        let store = runtime.development_store()?;
+        if !store
+            .list()?
+            .iter()
+            .any(|p| p.app_id == app_id && p.version == version)
+        {
+            return Ok(None);
+        }
+        native_services.disconnect(&app_id).await?;
+        auxiliary_windows.close_for_app(&app, &app_id)?;
+        return Ok(store.rollback_development(&app_id, &version)?);
+    }
     let current = runtime
         .list()?
         .into_iter()
@@ -2262,6 +2372,10 @@ mod tests {
     }
 
     fn signed_test_package(directory: &std::path::Path) -> std::path::PathBuf {
+        frame_package(directory, b"<!doctype html><title>Frame test</title>")
+    }
+
+    fn frame_package(directory: &std::path::Path, entry: &[u8]) -> std::path::PathBuf {
         const SEED: [u8; 32] = [
             0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec,
             0x2c, 0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03,
@@ -2270,7 +2384,6 @@ mod tests {
         let path = directory.join("frame-test.atpkg");
         let signing_key = SigningKey::from_bytes(&SEED);
         let license = b"P0 test license";
-        let entry = b"<!doctype html><title>Frame test</title>";
         let script = b"globalThis.frameTest = true;";
         let sha256 = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
         let manifest = format!(
@@ -2299,7 +2412,7 @@ mod tests {
             ("manifest.json", manifest.as_bytes()),
             ("manifest.sig", signature.as_bytes()),
             ("LICENSE", license.as_slice()),
-            ("ui/index.html", entry.as_slice()),
+            ("ui/index.html", entry),
             ("ui/app.js", script.as_slice()),
         ] {
             archive
@@ -2327,6 +2440,117 @@ mod tests {
     }
 
     #[test]
+    fn development_install_keeps_the_signed_identity_and_separate_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = signed_test_package(directory.path());
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        let official = runtime.install(path.clone()).unwrap();
+        assert!(runtime.preview_development(&path).is_err());
+        store.set_developer_mode(true).unwrap();
+        let preview = runtime.preview_development(&path).unwrap();
+        fs::write(&path, b"changed after inspection").unwrap();
+        let prepared = runtime.take_development(&preview.token).unwrap();
+        assert!(runtime.take_development(&preview.token).is_err());
+        let dev = store.activate_development(prepared).unwrap();
+        assert_ne!(dev.app_id, official.app_id);
+        assert_ne!(dev.root, official.root);
+        assert_eq!(
+            crate::plugin::development::manifest_id(&dev.app_id),
+            official.app_id
+        );
+        assert_eq!(runtime.list().unwrap().len(), 2);
+        let frame = runtime
+            .create_frame_session(dev.app_id.clone(), None)
+            .unwrap();
+        assert!(get(&frame.url).contains("<title>Frame test</title>"));
+        store.set_developer_mode(false).unwrap();
+        assert!(runtime.read_entry_html(&dev.app_id, None).is_err());
+        assert!(runtime.read_entry_html(&official.app_id, None).is_ok());
+        store.set_developer_mode(true).unwrap();
+        assert_eq!(runtime.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn development_same_version_replacement_rolls_back_to_confirmed_build() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        store.set_developer_mode(true).unwrap();
+        let install = |content: &[u8]| {
+            let path = frame_package(directory.path(), content);
+            let preview = runtime.preview_development(&path).unwrap();
+            store
+                .activate_development(runtime.take_development(&preview.token).unwrap())
+                .unwrap()
+        };
+        let first = install(b"first");
+        assert!(store
+            .confirm_development(&first.app_id, &first.version)
+            .unwrap());
+        let second = install(b"second");
+        assert_eq!(first.version, second.version);
+        assert_ne!(first.app_id, second.app_id);
+        assert!(runtime.read_entry_html(&first.app_id, None).is_err());
+        assert_eq!(
+            runtime.read_entry_html(&second.app_id, None).unwrap(),
+            "second"
+        );
+        let restored = store
+            .rollback_development(&second.app_id, &second.version)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.app_id, first.app_id);
+        assert_eq!(
+            runtime.read_entry_html(&first.app_id, None).unwrap(),
+            "first"
+        );
+        assert!(!second.root.exists());
+        store.uninstall_development(&first.app_id).unwrap();
+        assert!(runtime.list().unwrap().is_empty());
+        assert!(!first.root.exists());
+    }
+
+    #[test]
+    fn development_legacy_test_installation_cannot_autostart() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        let legacy = runtime
+            .install(signed_test_package(directory.path()))
+            .unwrap();
+        store.disable_legacy_test_packages().unwrap();
+        assert!(store.list_enabled().unwrap().is_empty());
+        assert!(legacy.root.is_dir());
+        assert!(runtime.set_enabled(legacy.app_id, true).is_err());
+    }
+
+    #[test]
+    fn development_confirmation_is_single_use_under_concurrent_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let runtime = PluginRuntime::p0(store.clone()).unwrap();
+        store.set_developer_mode(true).unwrap();
+        let preview = runtime
+            .preview_development(&signed_test_package(directory.path()))
+            .unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let confirm = || {
+            barrier.wait();
+            let Ok(build) = runtime.take_development(&preview.token) else {
+                return false;
+            };
+            store.activate_development(build).unwrap();
+            true
+        };
+        std::thread::scope(|s| {
+            let first = s.spawn(confirm);
+            assert_ne!(confirm(), first.join().unwrap());
+        });
+        assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    #[test]
     fn p0_runtime_trusts_the_sdk_test_key() {
         let directory = tempfile::tempdir().unwrap();
         let runtime =
@@ -2342,7 +2566,7 @@ mod tests {
             SigningKey::from_bytes(&seed).verifying_key().to_bytes(),
             P0_TEST_PUBLIC_KEY
         );
-        assert!(runtime.trusted_keys.contains_key("attool-p0-test"));
+        assert!(runtime.development_keys.contains_key("attool-p0-test"));
     }
 
     #[test]
@@ -2372,7 +2596,7 @@ mod tests {
             .prepare_install(
                 &probe_package,
                 &probe_runtime.environment,
-                &probe_runtime.trusted_keys,
+                &probe_runtime.development_keys,
                 "probe-operation",
             )
             .unwrap();

@@ -32,7 +32,8 @@ const GROUP_LABELS: Record<ToolGroup, string> = {
   download: '下载',
   edit: '编辑',
   network: '网络',
-  utility: '实用'
+  utility: '实用',
+  development: '开发'
 };
 
 // 拼音首字母映射（简版，覆盖常见工具名首字）。命中失败落回 substring。

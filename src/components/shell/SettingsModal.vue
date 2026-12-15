@@ -13,6 +13,9 @@ const props = defineProps<{
   show: boolean;
   state: UpdaterState;
   autoCheck: boolean;
+  developerMode: boolean;
+  developerBusy: boolean;
+  developerError: PluginCommandError | null;
   catalogDownloadSettings: CatalogDownloadSettings;
   catalogDownloadSettingsLoading: boolean;
   catalogDownloadError: PluginCommandError | null;
@@ -24,6 +27,7 @@ const emit = defineEmits<{
   install: [];
   relaunch: [];
   'update:autoCheck': [v: boolean];
+  'update:developerMode': [v: boolean];
   'update:catalogDownloadSettings': [settings: CatalogDownloadSettings];
 }>();
 
@@ -205,6 +209,16 @@ const showProxy = computed({
           >保存下载设置</n-button>
         </div>
       </div>
+    </section>
+    <section class="block">
+      <label class="toggle-row">
+        <input type="checkbox" :checked="developerMode" :disabled="developerBusy"
+          @change="(event) => { (event.target as HTMLInputElement).checked = developerMode; emit('update:developerMode', !developerMode); }" />
+        <span>开发者模式</span>
+      </label>
+      <span class="key">从应用管理导入本地开发包，与正式版并存。关闭时将停止开发服务并关闭开发窗口，保留开发包和独立测试数据。</span>
+      <n-alert v-if="developerMode" type="warning" :bordered="false">开发包中的原生程序以当前系统用户权限运行。请只导入信任的构建。</n-alert>
+      <n-alert v-if="developerError" type="error" :bordered="false">{{ developerError.message }}</n-alert>
     </section>
   </n-modal>
 </template>

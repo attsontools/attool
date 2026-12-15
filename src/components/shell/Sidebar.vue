@@ -33,13 +33,14 @@ const emit = defineEmits<{
   settingsToggle: [];
 }>();
 
-const GROUP_ORDER: ToolGroup[] = ['platform', 'download', 'edit', 'network', 'utility'];
+const GROUP_ORDER: ToolGroup[] = ['platform', 'download', 'edit', 'network', 'utility', 'development'];
 const GROUP_LABEL: Record<ToolGroup, string> = {
   platform: '平台',
   download: '下载',
   edit: '编辑',
   network: '网络',
-  utility: '实用'
+  utility: '实用',
+  development: '开发'
 };
 
 const grouped = computed(() => {

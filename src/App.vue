@@ -47,6 +47,7 @@ const pluginStore = usePluginStore();
 const catalogBatch = createCatalogBatchController(pluginStore);
 const appActivation = createAppActivationCoordinator({
   resolveTarget(appId) {
+    if (appId.startsWith('dev_')) return { installed: false, enabled: false, available: false };
     const app = pluginStore.apps.value.find((candidate) => candidate.appId === appId);
     if (!app) return { installed: false, enabled: false, available: false };
     const serviceStatus = pluginStore.nativeServiceStatuses.value.get(appId);
@@ -153,7 +154,17 @@ function handleSkip() {
   }
   updaterDismiss();
 }
+async function setDeveloperMode(enabled: boolean) {
+  try {
+    await pluginStore.setDeveloperMode(enabled);
+    if (!enabled && selectedToolId.value?.startsWith('plugin:dev_')) selectTool('app-management');
+  } catch {
+    return;
+  }
+}
+
 function openSettings() {
+  pluginStore.developerError.value = null;
   catalogSettingsError.value = null;
   settingsOpen.value = true;
 }
@@ -221,6 +232,7 @@ function handleSettingsCheck() {
             :store="pluginStore"
             :batch-controller="catalogBatch"
             @open="selectTool"
+            @settings="openSettings"
           />
         </template>
 
@@ -256,6 +268,10 @@ function handleSettingsCheck() {
         v-model:show="settingsOpen"
         :state="updaterState"
         :auto-check="updaterAutoCheck"
+        :developer-mode="pluginStore.developerMode.value"
+        :developer-busy="pluginStore.developerBusy.value"
+        :developer-error="pluginStore.developerError.value"
+        @update:developer-mode="setDeveloperMode"
         :catalog-download-settings="pluginStore.catalogDownloadSettings.value"
         :catalog-download-settings-loading="pluginStore.catalogDownloadSettingsLoading.value"
         :catalog-download-error="catalogSettingsError"
