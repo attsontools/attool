@@ -260,8 +260,8 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     }
   }
 
-  async function developmentAction<T>(run: () => Promise<T>) {
-    if (developerBusy.value) throw new Error('开发包操作进行中');
+  async function localPackageAction<T>(run: () => Promise<T>) {
+    if (developerBusy.value) throw new Error('应用包操作进行中');
     developerBusy.value = true;
     developerError.value = null;
     error.value = null;
@@ -276,7 +276,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   }
 
   function setDeveloperMode(enabled: boolean) {
-    return developmentAction(async () => {
+    return localPackageAction(async () => {
       await api.setDeveloperMode(enabled);
       developerMode.value = enabled;
       if (developmentPreview.value) preview.value = null;
@@ -286,8 +286,41 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     });
   }
 
+  let dropTicket: string | null = null;
+  const dropProgress = ref<{ name: string; size: number; received: number } | null>(null);
+  function inspectDrop(file: File) {
+    return localPackageAction(async () => {
+      dropProgress.value = { name: file.name, size: file.size, received: 0 };
+      const progress = dropProgress.value;
+      const result = await api.previewDrop(file, received => {
+        progress.received = received;
+      }).finally(() => {
+        dropProgress.value = null;
+      });
+      if (result.kind === 'development') {
+        developmentPreview.value = result.preview;
+        preview.value = result.preview.package;
+        return file.name;
+      }
+      developmentPreview.value = null;
+      preview.value = result.package;
+      dropTicket = result.ticket;
+      return result.ticket;
+    });
+  }
+
+  async function discardPreview() {
+    if (developmentPreview.value) return finishDevelopment(false);
+    preview.value = null;
+    if (dropTicket) {
+      const ticket = dropTicket;
+      dropTicket = null;
+      await api.cancelDrop(ticket);
+    }
+  }
+
   function inspectDevelopment(path: string) {
-    return developmentAction(async () => {
+    return localPackageAction(async () => {
       developmentPreview.value = await api.previewDevelopment(path);
       preview.value = developmentPreview.value.package;
     });
@@ -296,7 +329,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   function finishDevelopment(accept: boolean) {
     const pending = developmentPreview.value;
     if (!pending) return Promise.resolve(null);
-    return developmentAction(async () => {
+    return localPackageAction(async () => {
       try {
         const installed = await api.finishDevelopment(pending.token, accept);
         if (installed) {
@@ -312,7 +345,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   }
 
   function stopDevelopment(appId: string, remove: boolean) {
-    return developmentAction(async () => {
+    return localPackageAction(async () => {
       await api.stopDevelopment(appId, remove);
       if (remove) {
         apps.value = apps.value.filter(app => app.appId !== appId);
@@ -323,20 +356,17 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
 
   async function inspect(path: string) {
     if (developmentPreview.value) await finishDevelopment(false);
-    error.value = null;
-    try {
+    return localPackageAction(async () => {
       preview.value = await api.inspectPackage(path);
       return preview.value;
-    } catch (reason) {
-      error.value = commandError(reason);
-      throw reason;
-    }
+    });
   }
 
   async function install(path: string) {
     error.value = null;
     try {
       const installed = await api.installPackage(path);
+      dropTicket = null;
       replaceInstalled(installed);
       preview.value = null;
       await refreshHistory();
@@ -475,6 +505,9 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     developerError,
     developmentPreview,
     setDeveloperMode,
+    dropProgress,
+    inspectDrop,
+    discardPreview,
     inspectDevelopment,
     finishDevelopment,
     stopDevelopment,

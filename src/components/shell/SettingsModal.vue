@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { NAlert, NButton, NInput, NModal, NSelect } from 'naive-ui';
+import { NAlert, NButton, NInput, NModal, NSelect, NTooltip } from 'naive-ui';
 import { getVersion } from '@tauri-apps/api/app';
 import type { UpdaterState } from '../../composables/useUpdater';
 import type {
@@ -8,6 +8,8 @@ import type {
   CatalogDownloadSettings,
   PluginCommandError
 } from '../plugins/types';
+
+const showDeveloperHelp = ref(false);
 
 const props = defineProps<{
   show: boolean;
@@ -47,6 +49,7 @@ function resetCatalogDownloadDraft() {
 }
 
 watch(() => props.show, (show) => {
+  showDeveloperHelp.value = false;
   if (show) {
     resetCatalogDownloadDraft();
     catalogDownloadExpanded.value = false;
@@ -211,12 +214,27 @@ const showProxy = computed({
       </div>
     </section>
     <section class="block">
-      <label class="toggle-row">
-        <input type="checkbox" :checked="developerMode" :disabled="developerBusy"
-          @change="(event) => { (event.target as HTMLInputElement).checked = developerMode; emit('update:developerMode', !developerMode); }" />
-        <span>开发者模式</span>
-      </label>
-      <span class="key">从应用管理导入本地开发包，与正式版并存。关闭时将停止开发服务并关闭开发窗口，保留开发包和独立测试数据。</span>
+      <div class="developer-row">
+        <label class="toggle-row">
+          <input type="checkbox" :checked="developerMode" :disabled="developerBusy"
+            @change="(event) => { (event.target as HTMLInputElement).checked = developerMode; emit('update:developerMode', !developerMode); }" />
+          <span>开发者模式</span>
+        </label>
+        <n-tooltip trigger="manual" :show="showDeveloperHelp" placement="top" :style="{ maxWidth: '300px' }">
+          <template #trigger>
+            <button type="button" class="developer-help" aria-label="开发者模式说明"
+              @mouseenter="showDeveloperHelp = true" @mouseleave="showDeveloperHelp = false"
+              @focus="showDeveloperHelp = true" @blur="showDeveloperHelp = false"
+              @keydown.esc.stop="showDeveloperHelp = false">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="10" cy="10" r="8" />
+                <path d="M10 5.8v5M10 14v.1" stroke-linecap="round" />
+              </svg>
+            </button>
+          </template>
+          从应用管理导入本地开发包，与正式版并存。关闭时将停止开发服务并关闭开发窗口，保留开发包和独立测试数据。
+        </n-tooltip>
+      </div>
       <n-alert v-if="developerMode" type="warning" :bordered="false">开发包中的原生程序以当前系统用户权限运行。请只导入信任的构建。</n-alert>
       <n-alert v-if="developerError" type="error" :bordered="false">{{ developerError.message }}</n-alert>
     </section>
@@ -264,6 +282,18 @@ const showProxy = computed({
   padding-top: 6px;
 }
 .toggle-row input { cursor: pointer; }
+.developer-row { display: flex; align-items: center; gap: 4px; }
+.developer-row .toggle-row { padding-top: 0; }
+.developer-help {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+}
+.developer-help:is(:hover, :focus-visible) { color: var(--accent); }
 .field { display: grid; gap: 7px; color: var(--text-muted); font-size: var(--fs-sm); }
 .field :deep(.n-input), .field :deep(.n-base-selection) { width: 100%; }
 .catalog-download-block { min-width: 0; }

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { previewDrop, cancelDrop } from './packageDrop';
 import { listen } from '@tauri-apps/api/event';
 
 import type {
@@ -15,6 +16,8 @@ import type {
 
 export function createPluginApi(): PluginApi {
   return {
+    previewDrop,
+    cancelDrop,
     developerMode: () => invoke<boolean>('plugin_developer_mode'),
     setDeveloperMode: (enabled) => invoke('plugin_set_developer_mode', { enabled }),
     previewDevelopment: (path) => invoke<DevelopmentPreview>('plugin_preview_development', { path }),
