@@ -41,3 +41,19 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 libloading = "0.8"
+
+# 大型开发包在确认前会验签、校验每个文件并解压，避免调试构建在这里等待数秒。
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.zip]
+opt-level = 3

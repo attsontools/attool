@@ -177,7 +177,7 @@ export type DropPreview =
   | { kind: 'development'; preview: DevelopmentPreview };
 
 export interface PluginApi {
-  previewDrop(file: File): Promise<DropPreview>;
+  previewDrop(file: File, onRead: (received: number) => void): Promise<DropPreview>;
   cancelDrop(id: string): Promise<void>;
   developerMode(): Promise<boolean>;
   setDeveloperMode(enabled: boolean): Promise<void>;

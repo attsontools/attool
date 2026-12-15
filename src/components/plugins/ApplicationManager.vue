@@ -310,6 +310,12 @@ async function stopDev() {
 }
 
 const draggingPackage = ref(false);
+const dropProgress = props.store.dropProgress;
+const readingPercent = computed(() => {
+  const progress = dropProgress.value;
+  if (!progress || progress.received >= progress.size) return null;
+  return Math.floor(progress.received * 100 / progress.size);
+});
 const inspecting = ref(false);
 const packageBusy = computed(() =>
   batchRunning.value || inspecting.value || installing.value || props.store.developerBusy.value || previewOpen.value
@@ -611,10 +617,19 @@ function formatBytes(bytes: number) {
       <input type="file" title="拖入应用包" multiple tabindex="-1" aria-label="拖入应用包"
         @click.prevent="draggingPackage = false" @dragleave="draggingPackage = false" @change="inputPackage" />
     </div>
+    <div v-if="dropProgress" class="package-check" role="status" aria-live="polite">
+      <div class="package-check-card">
+        <n-spin size="medium" />
+        <strong>{{ readingPercent === null ? '正在校验应用包' : '正在读取应用包' }}</strong>
+        <span class="package-filename">{{ dropProgress.name }} · {{ formatBytes(dropProgress.size) }}</span>
+        <n-progress v-if="readingPercent !== null" type="line" color="var(--accent)" :percentage="readingPercent" :height="6" />
+        <span v-else>校验通过后将显示安装确认窗口</span>
+      </div>
+    </div>
     <header class="manager-header">
       <div>
         <h2>应用管理</h2>
-        <p role="status">{{ inspecting ? '正在校验应用包…' : '发现官方应用并管理本机安装状态。' }}</p>
+        <p role="status">{{ inspecting && !dropProgress ? '正在校验应用包…' : '发现官方应用并管理本机安装状态。' }}</p>
       </div>
       <div class="header-actions">
         <n-button v-if="store.developerMode.value" text type="primary" @click="emit('settings')">
@@ -1242,12 +1257,34 @@ function formatBytes(bytes: number) {
 
 <style scoped>
 .manager { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
-.package-drop {
+.package-drop, .package-check {
   position: absolute;
   inset: 0;
   z-index: 10;
   display: grid;
   place-items: center;
+}
+.package-check {
+  background: color-mix(in srgb, var(--bg-base) 70%, transparent);
+}
+.package-check-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  width: min(400px, 90%);
+  padding: 24px;
+  text-align: center;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+.package-check-card :deep(.n-progress-graph-line-fill) { transition: none !important; }
+.package-check-card strong { color: var(--text); font-size: var(--fs-lg); }
+.package-filename { overflow-wrap: anywhere; color: var(--text); }
+.package-drop {
   border: 2px dashed var(--accent);
   border-radius: var(--radius-md);
   color: var(--accent);

@@ -287,9 +287,16 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
   }
 
   let dropTicket: string | null = null;
+  const dropProgress = ref<{ name: string; size: number; received: number } | null>(null);
   function inspectDrop(file: File) {
     return localPackageAction(async () => {
-      const result = await api.previewDrop(file);
+      dropProgress.value = { name: file.name, size: file.size, received: 0 };
+      const progress = dropProgress.value;
+      const result = await api.previewDrop(file, received => {
+        progress.received = received;
+      }).finally(() => {
+        dropProgress.value = null;
+      });
       if (result.kind === 'development') {
         developmentPreview.value = result.preview;
         preview.value = result.preview.package;
@@ -498,6 +505,7 @@ export function usePluginStore(api: PluginApi = createPluginApi()) {
     developerError,
     developmentPreview,
     setDeveloperMode,
+    dropProgress,
     inspectDrop,
     discardPreview,
     inspectDevelopment,

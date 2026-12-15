@@ -11,7 +11,9 @@ it('requires one non-empty package and transfers binary chunks before requesting
   expect(() => droppedPackage([new File([], 'empty.atpkg')])).toThrow('空');
   const result = { kind: 'official', ticket: 'token' };
   vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(result);
-  expect(await previewDrop(droppedPackage([file]))).toEqual(result);
+  const progress = vi.fn();
+  expect(await previewDrop(droppedPackage([file]), progress)).toEqual(result);
+  expect(progress.mock.calls).toEqual([[2097152], [file.size]]);
   const calls = vi.mocked(invoke).mock.calls;
   expect(calls.map(c => c[0])).toEqual(['plugin_package_drop_chunk', 'plugin_package_drop_chunk', 'plugin_preview_package_drop']);
   const id = (calls[2]![1] as { id: string }).id;
@@ -25,7 +27,9 @@ it('releases the matching upload if a later chunk fails, without requesting conf
   const send = vi.mocked(invoke);
   send.mockReset().mockResolvedValue(null).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('interrupted'));
   const file = new File([new Uint8Array(2097153)], 'app.atpkg');
-  await expect(previewDrop(file)).rejects.toThrow('interrupted');
+  const progress = vi.fn();
+  await expect(previewDrop(file, progress)).rejects.toThrow('interrupted');
+  expect(progress.mock.calls).toEqual([[2097152]]);
   const id = new Headers(send.mock.calls[0]![2]?.headers).get('x-drop-id');
   expect(send).toHaveBeenLastCalledWith('plugin_cancel_package_drop', { id });
   expect(send).toHaveBeenCalledTimes(3);

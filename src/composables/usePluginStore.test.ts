@@ -788,6 +788,7 @@ it('uses the verified drop type for confirmation, without installing on drop', a
   vi.mocked(api.previewDrop).mockResolvedValueOnce({ kind: 'development', preview })
     .mockResolvedValueOnce({ kind: 'official', ticket: 'official', package: pkg });
   expect(await store.inspectDrop(file)).toBe(file.name);
+  expect(store.dropProgress.value).toBeNull();
   expect(store.developmentPreview.value).toEqual(preview);
   await store.finishDevelopment(false);
   expect(await store.inspectDrop(file)).toBe('official');
@@ -809,4 +810,27 @@ it('keeps a file picker inspection from replacing a drop in progress after navig
   await store.discardPreview();
   expect(api.cancelDrop).toHaveBeenCalledWith('drop-id');
   expect(store.preview.value).toBeNull();
+});
+
+it('shows the dropped file immediately, keeps feedback through verification and clears it on failure', async () => {
+  const api = fakeApi();
+  const store = usePluginStore(api);
+  const file = new File(['abcd'], 'image.atpkg');
+  let receive!: (bytes: number) => void;
+  let fail!: (reason: Error) => void;
+  vi.mocked(api.previewDrop).mockImplementation((_file, onRead) => new Promise((_, reject) => {
+    receive = onRead;
+    fail = reject;
+  }));
+  const pending = store.inspectDrop(file);
+  expect(store.dropProgress.value).toEqual({ name: file.name, size: 4, received: 0 });
+  receive(2);
+  expect(store.dropProgress.value?.received).toBe(2);
+  receive(4);
+  expect(store.dropProgress.value?.received).toBe(4);
+  expect(store.preview.value).toBeNull();
+  fail(new Error('invalid package'));
+  await expect(pending).rejects.toThrow('invalid package');
+  expect(store.dropProgress.value).toBeNull();
+  expect(store.error.value?.message).toContain('invalid package');
 });
