@@ -166,7 +166,18 @@ export interface CatalogDownloadSettings {
   acceleratorUrl: string;
 }
 
+export interface DevelopmentPreview {
+  token: string;
+  digest: string;
+  package: InspectedPluginPackage;
+}
+
 export interface PluginApi {
+  developerMode(): Promise<boolean>;
+  setDeveloperMode(enabled: boolean): Promise<void>;
+  previewDevelopment(path: string): Promise<DevelopmentPreview>;
+  finishDevelopment(token: string, accept: boolean): Promise<InstalledPlugin | null>;
+  stopDevelopment(appId: string, uninstall: boolean): Promise<void>;
   inspectPackage(path: string): Promise<InspectedPluginPackage>;
   installPackage(path: string): Promise<InstalledPlugin>;
   listInstalled(): Promise<InstalledPlugin[]>;

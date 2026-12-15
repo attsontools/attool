@@ -17,6 +17,9 @@ use super::{
     remote_install::{OperationSnapshot, OperationStage},
 };
 
+#[path = "development.rs"]
+pub(crate) mod development;
+
 #[derive(Debug, Clone)]
 pub struct PluginStore {
     root: PathBuf,
@@ -1055,6 +1058,7 @@ impl PluginStore {
                 root: plugin_root,
             });
         }
+        plugins.extend(self.development_apps(&connection)?);
         Ok(plugins)
     }
 
@@ -1599,6 +1603,14 @@ impl PluginStore {
                     native_service_json TEXT,
                     installed_at TEXT NOT NULL,
                     PRIMARY KEY (app_id, version)
+                );
+                CREATE TABLE IF NOT EXISTS developer_settings (
+                    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS development_builds (
+                    app_id TEXT NOT NULL, digest TEXT PRIMARY KEY, package TEXT NOT NULL,
+                    installed_at TEXT NOT NULL, active INTEGER NOT NULL, confirmed INTEGER NOT NULL,
+                    UNIQUE(app_id, active)
                 );
                 CREATE TABLE IF NOT EXISTS plugin_operations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

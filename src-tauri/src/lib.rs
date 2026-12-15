@@ -211,6 +211,9 @@ pub fn run() {
                 .join("plugins");
             let plugin_store = plugin::install::PluginStore::open(plugin_dir)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+            plugin_store
+                .disable_legacy_test_packages()
+                .map_err(std::io::Error::other)?;
             let plugin_runtime = plugin::commands::PluginRuntime::p0(plugin_store.clone())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
             app.manage(plugin_runtime);
@@ -295,6 +298,11 @@ pub fn run() {
             updater::commands::updater_apply,
             updater::commands::updater_cancel,
             plugin::commands::plugin_inspect_package,
+            plugin::commands::plugin_developer_mode,
+            plugin::commands::plugin_set_developer_mode,
+            plugin::commands::plugin_preview_development,
+            plugin::commands::plugin_finish_development,
+            plugin::commands::plugin_stop_development,
             plugin::commands::plugin_install_package,
             plugin::commands::plugin_list_installed,
             plugin::commands::plugin_read_entry_html,

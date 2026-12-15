@@ -80,3 +80,12 @@ describe('useLastTool', () => {
     expect(data.get('attool.lastTool')).toBe('template');
   });
 });
+
+it('never starts a development service through session restoration', () => {
+  const { storage } = fakeStorage();
+  const key = `plugin:dev_${'a'.repeat(64)}_com.attson.image`;
+  useLastTool(storage).remember(key);
+  expect(useLastTool(storage).lastToolId.value).toBeNull();
+  storage.setItem('attool.lastTool', key);
+  expect(useLastTool(storage).lastToolId.value).toBeNull();
+});

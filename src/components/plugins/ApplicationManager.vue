@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, watchEffect } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
   NAlert,
@@ -26,6 +26,7 @@ import {
   catalogRowVersion,
   permissionConfirmationComplete
 } from './catalogMerge';
+import { developmentIdentity, manifestId } from './development';
 import { applicationDisplayName } from './applicationDisplayName';
 import {
   createCatalogBatchPlan,
@@ -47,6 +48,9 @@ type ManagedApp = {
   permissions: string[];
   installedAt: string;
   nativeServiceStatus?: NativeServiceStatus;
+  development?: ReturnType<typeof developmentIdentity>;
+  keyId?: string;
+  hasService?: boolean;
   toolId?: string;
 };
 
@@ -58,6 +62,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   open: [id: string];
+  settings: [];
 }>();
 
 const message = useMessage();
@@ -127,8 +132,11 @@ const installedApps = computed<ManagedApp[]>(() => [
   ...props.store.apps.value.map((app) => ({
     key: `plugin:${app.appId}`,
     id: app.appId,
-    name: applicationDisplayName(app),
-    description: `${app.publisherName} 提供的独立应用`,
+    name: applicationDisplayName({ ...app, appId: manifestId(app.appId) }),
+    development: developmentIdentity(app.appId),
+    keyId: app.publisherKeyId,
+    hasService: !!app.nativeService,
+    description: developmentIdentity(app.appId) ? '本地开发包 · 独立测试数据' : `${app.publisherName} 提供的独立应用`,
     source: 'plugin' as const,
     version: app.version,
     enabled: app.enabled,
@@ -150,7 +158,7 @@ const filteredCatalogApps = computed(() =>
 const filteredInstalledApps = computed(() =>
   installedApps.value.filter((app) =>
     !searchText.value ||
-    `${app.name}\n${app.id}`.toLocaleLowerCase().includes(searchText.value)
+    `${app.name}\n${manifestId(app.id)}\n${app.version}${app.development ? " DEV" : ""}`.toLocaleLowerCase().includes(searchText.value)
   )
 );
 const selectedCatalog = computed<ManagedCatalogApp | null>(() =>
@@ -159,8 +167,25 @@ const selectedCatalog = computed<ManagedCatalogApp | null>(() =>
 const selectedInstalled = computed(() =>
   installedApps.value.find((app) => app.key === selectedInstalledKey.value) ?? null
 );
+const developerStatus = computed(() => {
+  const app = selectedInstalled.value;
+  if (!app?.development || !app.hasService) return '';
+  switch (app.nativeServiceStatus?.state) {
+    case 'connected': return '运行中';
+    case 'connecting': return '启动中';
+    case 'recovering': return '恢复中';
+    case 'unavailable': return '服务不可用';
+    default: return '未启动';
+  }
+});
 const preview = computed(() => props.store.preview.value);
+const devPreview = computed(() => props.store.developmentPreview.value);
+const replacingDev = computed(() => !!devPreview.value && installedApps.value.some(
+  app => app.development?.appId === devPreview.value?.package.appId
+));
+const devTrusted = ref(false);
 const localPermissionsConfirmed = computed(() =>
+  (!devPreview.value || devTrusted.value) &&
   preview.value !== null && permissionConfirmationComplete(preview.value.permissions, acceptedLocalPermissions.value)
 );
 const storeError = computed(() => props.store.error.value);
@@ -255,17 +280,48 @@ async function refreshCatalog(notify = true) {
   }
 }
 
-async function choosePackage() {
-  if (batchRunning.value) return;
+let disposed = false;
+
+function cancelDevelopmentPreview() {
+  if (devPreview.value && !installing.value) {
+    void props.store.finishDevelopment(false).catch(() => {});
+  }
+}
+
+onBeforeUnmount(() => {
+  disposed = true;
+  cancelDevelopmentPreview();
+});
+
+watch(previewOpen, (show) => {
+  if (!show) cancelDevelopmentPreview();
+});
+
+async function stopDev() {
+  const app = selectedInstalled.value;
+  if (!app?.development) return;
+  try {
+    await props.store.stopDevelopment(app.id, false);
+    message.success('开发版已停止');
+  } catch {
+    return;
+  }
+}
+
+async function choosePackage(development = false) {
+  if (batchRunning.value || props.store.developerBusy.value) return;
   const path = await open({
     multiple: false,
     filters: [{ name: 'AT Tool 应用包', extensions: ['atpkg'] }]
   });
-  if (typeof path !== 'string') return;
+  if (disposed || typeof path !== 'string') return;
   installPath.value = path;
   acceptedLocalPermissions.value = [];
   try {
-    await props.store.inspect(path);
+    devTrusted.value = false;
+    if (development) await props.store.inspectDevelopment(path);
+    else await props.store.inspect(path);
+    if (disposed) { cancelDevelopmentPreview(); return; }
     previewOpen.value = true;
   } catch {
     // The stable command error is rendered in-page.
@@ -273,16 +329,20 @@ async function choosePackage() {
 }
 
 async function confirmInstall() {
-  if (batchRunning.value || !localPermissionsConfirmed.value || !installPath.value) return;
+  if (installing.value || batchRunning.value || !localPermissionsConfirmed.value || !installPath.value) return;
   installing.value = true;
   try {
-    const installed = await props.store.install(installPath.value);
+    const installed = devPreview.value
+      ? await props.store.finishDevelopment(true)
+      : await props.store.install(installPath.value);
+    if (!installed) return;
+    query.value = '';
     previewOpen.value = false;
     selectedInstalledKey.value = `plugin:${installed.appId}`;
     view.value = 'installed';
     message.success(`${applicationDisplayName(installed)} 已安装`);
   } catch {
-    // The stable command error is rendered in-page.
+    previewOpen.value = false;
   } finally {
     installing.value = false;
   }
@@ -416,7 +476,7 @@ function openCatalogApp() {
 }
 
 async function toggleSelected() {
-  if (batchRunning.value) return;
+  if (batchRunning.value || props.store.developerBusy.value) return;
   const app = selectedInstalled.value;
   if (!app || app.source !== 'plugin') return;
   try {
@@ -443,11 +503,12 @@ function continueUninstall() {
 }
 
 async function performUninstall(removeData: boolean) {
-  if (batchRunning.value) return;
+  if (batchRunning.value || props.store.developerBusy.value) return;
   const app = selectedInstalled.value;
   if (!app || app.source !== 'plugin') return;
   try {
-    await props.store.uninstall(app.id, removeData);
+    if (app.development) await props.store.stopDevelopment(app.id, true);
+    else await props.store.uninstall(app.id, removeData);
     uninstallOpen.value = false;
     deleteDataConfirmOpen.value = false;
     message.success(removeData ? '应用和用户数据已删除' : '应用已卸载，用户数据已保留');
@@ -493,6 +554,9 @@ function formatBytes(bytes: number) {
         <p>发现官方应用并管理本机安装状态。</p>
       </div>
       <div class="header-actions">
+        <n-button text :type="store.developerMode.value ? 'primary' : 'default'" @click="emit('settings')">
+          开发者模式{{ store.developerMode.value ? ' · 开' : '' }}
+        </n-button>
         <n-tooltip>
           <template #trigger>
             <n-button
@@ -515,7 +579,7 @@ function formatBytes(bytes: number) {
           </template>
           刷新应用目录
         </n-tooltip>
-        <n-button secondary :disabled="batchRunning" @click="choosePackage">
+        <n-button secondary :disabled="batchRunning" :loading="store.developerBusy.value" @click="choosePackage()">
           <template #icon>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M12 3v12" />
@@ -525,6 +589,8 @@ function formatBytes(bytes: number) {
           </template>
           安装本地应用包
         </n-button>
+        <n-button v-if="store.developerMode.value" secondary :disabled="batchRunning"
+          :loading="store.developerBusy.value" @click="choosePackage(true)">导入开发包</n-button>
       </div>
     </header>
 
@@ -757,10 +823,10 @@ function formatBytes(bytes: number) {
               <span class="app-glyph">{{ app.name.slice(0, 1).toUpperCase() }}</span>
               <span class="row-main">
                 <strong>{{ app.name }}</strong>
-                <span class="app-id">{{ app.id }}</span>
+                <span class="app-id">{{ app.version }} · {{ manifestId(app.id) }}</span>
               </span>
               <span class="row-meta">
-                <n-tag size="small" :bordered="false">{{ app.source === 'builtin' ? '内置' : '应用' }}</n-tag>
+                <n-tag size="small" :type="app.development ? 'warning' : 'default'" :bordered="false">{{ app.development ? 'DEV' : app.source === 'builtin' ? '内置' : app.keyId === 'attool-p0-test' ? '旧测试包' : '正式' }}</n-tag>
                 <span
                   :class="['state-dot', { off: !app.enabled || app.nativeServiceStatus?.state === 'unavailable' }]"
                 >
@@ -771,24 +837,28 @@ function formatBytes(bytes: number) {
           </div>
         </aside>
 
-        <article class="detail">
+        <article class="detail" :class="{ 'dev-detail': selectedInstalled.development }">
           <div class="detail-title">
             <span class="detail-glyph">{{ selectedInstalled.name.slice(0, 1).toUpperCase() }}</span>
             <div>
-              <h3>{{ selectedInstalled.name }}</h3>
+              <h3>{{ selectedInstalled.name }} <n-tag v-if="selectedInstalled.development" type="warning" size="small">DEV</n-tag></h3>
               <p>{{ selectedInstalled.description }}</p>
             </div>
-            <n-tag :type="selectedInstalled.enabled ? 'success' : 'default'" :bordered="false">
-              {{ selectedInstalled.enabled ? '已启用' : '已停用' }}
+            <n-tag :type="selectedInstalled.enabled && (!developerStatus || developerStatus === '运行中') ? 'success' : 'default'" :bordered="false">
+              {{ developerStatus || (selectedInstalled.enabled ? '已启用' : '已停用') }}
             </n-tag>
           </div>
 
           <dl class="metadata">
-            <div><dt>应用 ID</dt><dd class="mono">{{ selectedInstalled.id }}</dd></div>
-            <div><dt>来源</dt><dd>{{ selectedInstalled.source === 'builtin' ? '平台内置' : '本地签名包' }}</dd></div>
+            <div><dt>应用 ID</dt><dd class="mono">{{ manifestId(selectedInstalled.id) }}</dd></div>
+            <div><dt>来源</dt><dd>{{ selectedInstalled.development ? '本地开发包' : selectedInstalled.source === 'builtin' ? '平台内置' : selectedInstalled.keyId === 'attool-p0-test' ? '旧测试包，请重新导入' : '正式签名包' }}</dd></div>
             <div><dt>版本</dt><dd class="mono">{{ selectedInstalled.version }}</dd></div>
             <div><dt>发布者</dt><dd>{{ selectedInstalled.publisher }}</dd></div>
-            <div v-if="selectedInstalled.installedAt"><dt>安装时间</dt><dd>{{ new Date(selectedInstalled.installedAt).toLocaleString() }}</dd></div>
+            <template v-if="selectedInstalled.development">
+              <div><dt>测试签名</dt><dd class="mono">{{ selectedInstalled.keyId }}</dd></div>
+              <div><dt>包摘要 · SHA-256</dt><dd class="mono" :title="selectedInstalled.development.digest">{{ selectedInstalled.development.digest.slice(0, 12) }}…{{ selectedInstalled.development.digest.slice(-8) }}</dd></div>
+            </template>
+            <div v-if="selectedInstalled.installedAt && !selectedInstalled.development"><dt>安装时间</dt><dd>{{ new Date(selectedInstalled.installedAt).toLocaleString() }}</dd></div>
           </dl>
 
           <n-alert
@@ -803,6 +873,7 @@ function formatBytes(bytes: number) {
             </span>
           </n-alert>
 
+          <p v-if="selectedInstalled.development" class="dev-hint">手动打开，不注册全局快捷键。关闭页面后后台服务可继续运行。</p>
           <section class="detail-section">
             <h4>权限</h4>
             <div v-if="selectedInstalled.permissions.length" class="permission-list">
@@ -819,9 +890,15 @@ function formatBytes(bytes: number) {
               :disabled="!selectedInstalled.enabled"
               @click="selectedInstalled.toolId && emit('open', selectedInstalled.toolId)"
             >
-              打开
+              {{ selectedInstalled.development ? '打开开发版' : '打开' }}
             </n-button>
-            <template v-if="selectedInstalled.source === 'plugin'">
+            <template v-if="selectedInstalled.development">
+              <n-button v-if="selectedInstalled.nativeServiceStatus && selectedInstalled.nativeServiceStatus.state !== 'disconnected'"
+                :loading="store.developerBusy.value" secondary @click="stopDev">停止</n-button>
+              <n-button secondary :loading="store.developerBusy.value" :disabled="batchRunning" @click="choosePackage(true)">重新导入</n-button>
+              <n-button type="error" secondary :disabled="batchRunning || store.developerBusy.value" @click="requestUninstall">卸载开发版</n-button>
+            </template>
+            <template v-else-if="selectedInstalled.source === 'plugin'">
               <n-button secondary :loading="busy" :disabled="batchRunning" @click="toggleSelected">
                 {{ selectedInstalled.enabled ? '停用' : '启用' }}
               </n-button>
@@ -839,7 +916,7 @@ function formatBytes(bytes: number) {
       <div v-if="store.history.value.length" class="history-rows">
         <div v-for="record in store.history.value" :key="record.id" class="history-row">
           <div>
-            <strong class="mono">{{ record.appId }}</strong>
+            <strong class="mono">{{ manifestId(record.appId) }}{{ developmentIdentity(record.appId) ? ' DEV' : '' }}</strong>
             <span>{{ actionLabel(record.action) }}<template v-if="record.errorCode"> · {{ record.errorCode }}</template></span>
             <span v-if="record.operationId" class="mono">操作 ID {{ record.operationId }}</span>
             <span v-if="record.correlationId" class="mono">{{ record.correlationId }}</span>
@@ -1032,11 +1109,17 @@ function formatBytes(bytes: number) {
       </template>
     </n-modal>
 
-    <n-modal v-model:show="previewOpen" preset="card" title="确认安装应用" class="install-modal" :mask-closable="!installing">
+    <n-modal v-model:show="previewOpen" preset="card" :title="devPreview ? (replacingDev ? '确认替换开发版' : '确认安装开发版') : '确认安装应用'" class="install-modal" :mask-closable="!installing" :closable="!installing" :close-on-esc="!installing"
+      :content-style="{ maxHeight: 'calc(92vh - 130px)', overflow: 'auto' }">
       <template v-if="preview">
         <div class="package-heading"><strong>{{ applicationDisplayName(preview) }}</strong><span class="mono">{{ preview.version }}</span></div>
         <dl class="preview-grid">
           <div><dt>应用 ID</dt><dd class="mono">{{ preview.appId }}</dd></div>
+          <template v-if="devPreview">
+            <div><dt>本地文件</dt><dd class="mono">{{ installPath }}</dd></div>
+            <div><dt>SHA-256</dt><dd class="mono">{{ devPreview.digest }}</dd></div>
+            <div><dt>原生服务</dt><dd class="mono">{{ preview.nativeService?.entry ?? '无' }}</dd></div>
+          </template>
           <div><dt>发布者</dt><dd>{{ preview.publisherName }} · <span class="mono">{{ preview.publisherKeyId }}</span></dd></div>
           <div><dt>目标平台</dt><dd class="mono">{{ preview.targetOs }} / {{ preview.targetArch }}</dd></div>
           <div><dt>Host API</dt><dd class="mono">{{ preview.hostApiMin }} - {{ preview.hostApiMax }}</dd></div>
@@ -1053,19 +1136,27 @@ function formatBytes(bytes: number) {
           />
           <n-alert v-if="!preview.permissions.length" type="info" :bordered="false">此应用不请求宿主权限。</n-alert>
         </section>
+        <template v-if="devPreview">
+          <n-alert type="warning" :bordered="false">
+            测试签名只能校验完整性，无法证明发布者身份。原生程序以当前系统用户权限运行，可访问测试目录外的文件。
+            {{ replacingDev ? '将停止并替换已有开发版，保留测试数据。' : '将使用独立测试数据。' }}正式版保持不变，安装后需手动打开。
+          </n-alert>
+          <n-checkbox class="dev-consent" v-model:checked="devTrusted" :disabled="installing">我信任此构建并了解运行权限</n-checkbox>
+        </template>
         <n-alert v-if="installing" type="info" :bordered="false">正在执行 staging、入口健康检查与原子激活</n-alert>
       </template>
       <template #footer>
         <div class="modal-actions">
           <n-button :disabled="installing" @click="previewOpen = false">取消</n-button>
-          <n-button type="primary" :disabled="!localPermissionsConfirmed" :loading="installing" @click="confirmInstall">安装</n-button>
+          <n-button type="primary" :disabled="!localPermissionsConfirmed" :loading="installing" @click="confirmInstall">{{ devPreview ? (replacingDev ? '替换开发版' : '安装开发版') : '安装' }}</n-button>
         </div>
       </template>
     </n-modal>
 
     <n-modal v-model:show="uninstallOpen" preset="card" title="卸载应用" class="confirm-modal">
-      <p>将移除应用程序包和导航入口。用户数据默认保留，可供以后重装或独立应用继续使用。</p>
-      <n-checkbox v-model:checked="deleteData">同时删除用户数据</n-checkbox>
+      <p v-if="selectedInstalled?.development">将停止并卸载 {{ selectedInstalled.name }} 开发版，保留测试数据。正式版不受影响。</p>
+      <p v-else>将移除应用程序包和导航入口。用户数据默认保留，可供以后重装或独立应用继续使用。</p>
+      <n-checkbox v-if="!selectedInstalled?.development" v-model:checked="deleteData">同时删除用户数据</n-checkbox>
       <template #footer>
         <div class="modal-actions">
           <n-button @click="uninstallOpen = false">取消</n-button>
@@ -1134,7 +1225,11 @@ function formatBytes(bytes: number) {
 .state-dot.off { color: var(--text-muted); }
 .detail { min-width: 0; min-height: 0; padding: 20px 22px; overflow: auto; }
 .detail-title { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
-.detail-title > div { flex: 1; min-width: 0; }
+.detail-title > div:first-of-type { flex: 1; min-width: 0; }
+.dev-detail .metadata > div { padding: 6px 10px; }
+.dev-detail .metadata { margin: 10px 0; }
+.dev-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); }
+.dev-consent { margin-top: 12px; }
 .detail-title h3 { margin: 0; font-size: var(--fs-lg); letter-spacing: 0; }
 .metadata, .preview-grid { display: grid; grid-template-columns: 1fr 1fr; margin: 16px 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .metadata > div, .preview-grid > div { min-width: 0; padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -1152,7 +1247,7 @@ function formatBytes(bytes: number) {
 .operation-state strong { color: var(--text); }
 .operation-state .operation-actions { justify-content: flex-end; }
 .modal-operation { margin-top: 16px; }
-.actions { margin-top: 20px; }
+.actions { margin-top: 20px; flex-wrap: wrap; }
 .state-box { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-muted); }
 .state-actions { justify-content: center; margin-top: 10px; }
 .error-code { font-family: var(--font-mono); font-size: var(--fs-xxs); }

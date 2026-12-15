@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { manifestId } from './development';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -257,8 +258,9 @@ function handleLoad() {
     sessionId: resourceSession.sessionId, control
   });
   const channel = new MessageChannel();
+  const signedId = manifestId(props.app.appId);
   session = createPluginHostSession({
-    app: props.app,
+    app: { ...props.app, appId: signedId },
     port: channel.port1,
     windowId: props.windowId,
     theme: () => props.theme,
@@ -344,8 +346,8 @@ function handleLoad() {
       appId: props.app.appId, sessionId: resourceSession.sessionId, kind, params
     }),
     requestNativeService: props.app.nativeService
-      ? (method, params) => invoke(props.app.appId === 'com.attson.image' ? 'plugin_image_request' : 'plugin_native_service_request', {
-          ...(props.app.appId === 'com.attson.image' ? { sessionId: resourceSession.sessionId } : {}),
+      ? (method, params) => invoke(signedId === 'com.attson.image' ? 'plugin_image_request' : 'plugin_native_service_request', {
+          ...(signedId === 'com.attson.image' ? { sessionId: resourceSession.sessionId } : {}),
           appId: props.app.appId,
           method,
           params
@@ -366,7 +368,7 @@ function handleLoad() {
     {
       type: 'attool:connect',
       apiVersion: props.app.nativeService ? '2.0' : '1.0',
-      appId: props.app.appId
+      appId: signedId
     },
     new URL(resourceSession.url).origin,
     [channel.port2]

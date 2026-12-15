@@ -26,11 +26,13 @@ pub struct HostEnvironment {
     pub os: String,
     pub arch: String,
     pub host_api_version: Version,
+    pub(super) development: bool,
 }
 
 impl HostEnvironment {
     pub fn current(host_api_version: &str) -> Self {
         Self {
+            development: false,
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             host_api_version: Version::parse(host_api_version).expect("valid host API version"),
@@ -38,7 +40,7 @@ impl HostEnvironment {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectedPackage {
     pub app_id: String,
@@ -417,7 +419,7 @@ fn invalid_image_package() -> PackageError {
         "Image package contract is invalid",
     )
 }
-fn validate_image_manifest(manifest: &Manifest) -> Result<(), PackageError> {
+fn validate_image_manifest(manifest: &Manifest, development: bool) -> Result<(), PackageError> {
     let invalid = invalid_image_package;
     let (_, runtime) =
         super::image_contract::runtime_paths(&manifest.target.os, &manifest.target.arch)
@@ -447,7 +449,12 @@ fn validate_image_manifest(manifest: &Manifest) -> Result<(), PackageError> {
     if manifest.name != "AT.Image"
         || manifest.publisher.id != "com.attson"
         || manifest.publisher.name != "Attson"
-        || manifest.publisher.key_id != "attson-image-2026-01"
+        || manifest.publisher.key_id
+            != if development {
+                "attson-image-test"
+            } else {
+                "attson-image-2026-01"
+            }
         || manifest.host_api.min != "2.0.0"
         || manifest.host_api.max != "2.x"
         || manifest.ui.entry != "ui/index.html"
@@ -559,7 +566,9 @@ fn validate_manifest(
     environment: &HostEnvironment,
 ) -> Result<(), PackageError> {
     if manifest.app_id == "com.attson.image" {
-        validate_image_manifest(manifest)?;
+        validate_image_manifest(manifest, environment.development)?;
+    } else if manifest.publisher.key_id == "attson-image-test" {
+        return Err(invalid_image_package());
     }
     if manifest.schema_version != 1 {
         return Err(PackageError::new(

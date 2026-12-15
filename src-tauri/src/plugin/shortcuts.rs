@@ -480,6 +480,9 @@ impl ShortcutRuntime {
         generation: u64,
         event: Value,
     ) {
+        if super::development::identity(app_id).is_some() {
+            return;
+        }
         let identity = ServiceIdentity {
             app_id: app_id.into(),
             version: version.into(),
@@ -691,6 +694,14 @@ pub async fn plugin_shortcut_state(
         &plugin,
         serde_json::json!({"type":"host.shortcuts.sync","entries":[]}),
     )?;
+    if super::development::identity(&app_id).is_some() {
+        return Ok(ShortcutStatus {
+            available: false,
+            unavailable_reason: None,
+            registration_error: None,
+            entries: vec![],
+        });
+    }
     Ok(runtime.status(&app_id))
 }
 

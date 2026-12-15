@@ -1,3 +1,4 @@
+use super::development::manifest_id;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -68,7 +69,7 @@ impl NativeServiceEventSink for TauriEventSink {
         if !native_services.accepts_live_connection(app_id, service_version, generation) {
             return;
         }
-        if app_id == "com.attson.image" && event["type"] == "image.resource.release" {
+        if manifest_id(app_id) == "com.attson.image" && event["type"] == "image.resource.release" {
             if let (Some(runtime), Some(resource_id)) = (
                 self.0.try_state::<super::commands::PluginRuntime>(),
                 event["resourceId"].as_str(),
@@ -868,6 +869,7 @@ impl NativeServiceRuntime {
             .map_err(|error| NativeServiceError::new(error.code, error.message))?;
         Ok(plugins
             .into_iter()
+            .filter(|plugin| super::development::identity(&plugin.app_id).is_none())
             .filter(|plugin| {
                 plugin
                     .native_service
@@ -916,7 +918,7 @@ impl NativeServiceRuntime {
             let previous = invalidated.entry(app_id.into()).or_default();
             *previous = (*previous).max(generation);
         }
-        if app_id == "com.attson.image" {
+        if manifest_id(app_id) == "com.attson.image" {
             if let Ok(mut selections) = self.image_selections.lock() {
                 selections.revoke_generation(generation);
             }
@@ -957,7 +959,7 @@ impl NativeServiceRuntime {
         self.current_plugin(app_id, version, generation)
             .ok()
             .is_some_and(|plugin| {
-                app_id == "com.attson.image"
+                manifest_id(app_id) == "com.attson.image"
                     && plugin
                         .permissions
                         .iter()
@@ -982,7 +984,9 @@ impl NativeServiceRuntime {
                 "Frame resource is unavailable or invalid",
             )
         };
-        if app_id != "com.attson.image" || !super::frame_resource::valid_id(resource_id) {
+        if manifest_id(app_id) != "com.attson.image"
+            || !super::frame_resource::valid_id(resource_id)
+        {
             return Err(invalid());
         }
         let plugin = self.installed_plugin(app_id).map_err(|_| invalid())?;
@@ -1037,12 +1041,13 @@ impl NativeServiceRuntime {
 
     fn image_context(
         &self,
+        app_id: &str,
         permission: Option<&str>,
     ) -> Result<(InstalledPlugin, u64, ServiceClient), NativeServiceError> {
         let invalid = image_unavailable;
-        let (version, generation) = self.live_identity("com.attson.image").ok_or_else(invalid)?;
+        let (version, generation) = self.live_identity(app_id).ok_or_else(invalid)?;
         let plugin = self
-            .current_plugin("com.attson.image", &version, generation)
+            .current_plugin(app_id, &version, generation)
             .map_err(|_| invalid())?;
         if !plugin
             .native_service
@@ -1072,7 +1077,7 @@ impl NativeServiceRuntime {
             .clients
             .lock()
             .map_err(|_| invalid())?
-            .get("com.attson.image")
+            .get(app_id)
             .filter(|c| c.generation == generation && c.version == version)
             .map(|c| c.client.clone())
             .ok_or_else(invalid)?;
@@ -1085,6 +1090,7 @@ impl NativeServiceRuntime {
     }
     async fn image_request(
         &self,
+        app_id: &str,
         frame: &str,
         method: &str,
         mut params: Value,
@@ -1100,7 +1106,7 @@ impl NativeServiceRuntime {
                 "Invalid image request parameters",
             ));
         }
-        let (plugin, generation, client) = self.image_context(Some(permission))?;
+        let (plugin, generation, client) = self.image_context(app_id, Some(permission))?;
         let fields = super::image_contract::selection_fields(method, &params);
         let paths = self
             .image_selections
@@ -1117,7 +1123,7 @@ impl NativeServiceRuntime {
         for ((field, index, kind, public_token), path) in fields.into_iter().zip(paths) {
             if !frame_valid()
                 || self
-                    .current_plugin("com.attson.image", &plugin.version, generation)
+                    .current_plugin(app_id, &plugin.version, generation)
                     .is_err()
             {
                 return Err(image_unavailable());
@@ -1141,7 +1147,7 @@ impl NativeServiceRuntime {
         }
         if !frame_valid()
             || self
-                .current_plugin("com.attson.image", &plugin.version, generation)
+                .current_plugin(app_id, &plugin.version, generation)
                 .is_err()
         {
             return Err(image_unavailable());
@@ -1149,7 +1155,7 @@ impl NativeServiceRuntime {
         let mut result = client.request(method, params).await?;
         if !frame_valid()
             || self
-                .current_plugin("com.attson.image", &plugin.version, generation)
+                .current_plugin(app_id, &plugin.version, generation)
                 .is_err()
         {
             return Err(image_unavailable());
@@ -1204,7 +1210,7 @@ impl NativeServiceRuntime {
         download_dir: Option<&Path>,
     ) -> Result<Value, NativeServiceError> {
         self.ensure_host_open()?;
-        if app_id == "com.attson.image" || method.starts_with("image.") {
+        if manifest_id(app_id) == "com.attson.image" || method.starts_with("image.") {
             return Err(NativeServiceError::new(
                 "HOST_PERMISSION_DENIED",
                 "Image requests require an authenticated frame",
@@ -1299,11 +1305,11 @@ pub async fn plugin_image_request(
     auxiliary: State<'_, super::auxiliary_window::AuxiliaryWindowRuntime>,
     window: tauri::WebviewWindow,
 ) -> Result<Value, NativeServiceError> {
-    if app_id != "com.attson.image" {
+    if manifest_id(&app_id) != "com.attson.image" {
         return Err(image_unavailable());
     }
     runtime
-        .image_request(&session_id, &method, params, || {
+        .image_request(&app_id, &session_id, &method, params, || {
             auxiliary
                 .authorize_frame_app(&session_id, window.label(), &app_id)
                 .is_ok()
@@ -1325,7 +1331,7 @@ pub async fn plugin_image_select(
 ) -> Result<Value, NativeServiceError> {
     use tauri_plugin_dialog::DialogExt;
     let valid = || {
-        app_id == "com.attson.image"
+        manifest_id(&app_id) == "com.attson.image"
             && auxiliary
                 .authorize_frame_app(&session_id, window.label(), &app_id)
                 .is_ok()
@@ -1333,12 +1339,14 @@ pub async fn plugin_image_select(
     if !valid() {
         return Err(image_unavailable());
     }
-    let (plugin, generation, _) =
-        runtime.image_context(if kind == "files" || kind == "directory" {
+    let (plugin, generation, _) = runtime.image_context(
+        &app_id,
+        if kind == "files" || kind == "directory" {
             Some("host.image.process")
         } else {
             None
-        })?;
+        },
+    )?;
     let invalid =
         || NativeServiceError::new("IMAGE_INVALID_PARAMS", "Invalid image request parameters");
     let (sender, receiver) = oneshot::channel();
@@ -1470,9 +1478,11 @@ pub async fn plugin_image_select(
 
 #[tauri::command]
 pub async fn plugin_connect_native_service(
+    plugins: State<'_, super::commands::PluginRuntime>,
     app_id: String,
     runtime: State<'_, NativeServiceRuntime>,
 ) -> Result<(), NativeServiceError> {
+    let _guard = plugins.development_guard(&app_id).await;
     runtime.connect(&app_id).await
 }
 
@@ -2081,7 +2091,9 @@ pub(super) fn required_permission(method: &str) -> Result<&'static str, NativeSe
 }
 
 fn data_directory_for(app_data_root: &Path, app_id: &str) -> Result<PathBuf, NativeServiceError> {
-    if app_id.is_empty()
+    let development = super::development::identity(app_id).is_some();
+    let app_id = manifest_id(app_id);
+    if matches!(app_id, "" | "." | "..")
         || !app_id
             .bytes()
             .all(|value| value.is_ascii_alphanumeric() || matches!(value, b'.' | b'-'))
@@ -2090,6 +2102,12 @@ fn data_directory_for(app_data_root: &Path, app_id: &str) -> Result<PathBuf, Nat
             "NATIVE_SERVICE_APP_ID_INVALID",
             "Native service app ID is invalid",
         ));
+    }
+    if development {
+        return Ok(app_data_root
+            .join("development")
+            .join("native-services")
+            .join(app_id));
     }
     Ok(match app_id {
         "com.attson.http" => app_data_root.join("http"),
@@ -2196,6 +2214,7 @@ impl ServiceClient {
         app_id: &str,
         client_id: &str,
     ) -> Result<Self, NativeServiceError> {
+        let app_id = manifest_id(app_id);
         let endpoint = read_endpoint(endpoint_path)?;
         let stream = TcpStream::connect(("127.0.0.1", endpoint.port))
             .await
@@ -2532,7 +2551,7 @@ impl Drop for PendingGuard {
 }
 
 fn public_service_error(app_id: &str, mut error: NativeServiceError) -> NativeServiceError {
-    if app_id == "com.attson.image" {
+    if manifest_id(app_id) == "com.attson.image" {
         if !super::image_contract::known_error(&error.code)
             && !matches!(
                 error.code.as_str(),
@@ -2906,6 +2925,62 @@ mod tests {
     use crate::plugin::{install::PluginStore, package::HostEnvironment};
 
     include!("native_lifecycle_tests.rs");
+
+    #[tokio::test]
+    #[ignore = "runs a locally built, explicitly selected AT.Image development package"]
+    async fn development_image_smoke() {
+        let path = PathBuf::from(std::env::var_os("ATTOOL_TEST_DEVELOPMENT_PACKAGE").unwrap());
+        let directory = tempdir().unwrap();
+        let store = PluginStore::open(directory.path().join("plugins")).unwrap();
+        let host = crate::plugin::commands::PluginRuntime::p0(store.clone()).unwrap();
+        store.set_developer_mode(true).unwrap();
+        let preview = host.preview_development(&path).unwrap();
+        let app = store
+            .activate_development(host.take_development(&preview.token).unwrap())
+            .unwrap();
+        assert!(store
+            .read_entry(&app.app_id, Some("ui/capture.html"))
+            .is_ok());
+        let runtime = NativeServiceRuntime::with_event_sink(
+            store,
+            directory.path().into(),
+            Arc::new(NoopEventSink),
+        );
+        assert!(runtime.background_app_ids().unwrap().is_empty());
+        runtime.connect(&app.app_id).await.unwrap();
+        assert!(runtime.is_connected(&app.app_id));
+        assert!(!runtime.is_connected("com.attson.image"));
+        let result = runtime
+            .image_request(
+                &app.app_id,
+                "test",
+                "image.capture.shortcut.get",
+                json!({}),
+                || true,
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        runtime
+            .disconnect_for_replacement(&app.app_id)
+            .await
+            .unwrap();
+        assert!(!runtime.is_connected(&app.app_id));
+    }
+
+    #[test]
+    fn development_data_stays_separate_and_stable_across_builds() {
+        let root = Path::new("root");
+        let first = format!("dev_{}_com.attson.image", "a".repeat(64));
+        let second = format!("dev_{}_com.attson.image", "b".repeat(64));
+        assert_ne!(
+            data_directory_for(root, &first).unwrap(),
+            data_directory_for(root, "com.attson.image").unwrap()
+        );
+        assert_eq!(
+            data_directory_for(root, &first).unwrap(),
+            data_directory_for(root, &second).unwrap()
+        );
+    }
 
     struct NoopEventSink;
 
@@ -5927,7 +6002,7 @@ mod tests {
                 Arc::new(NoopEventSink),
             );
             runtime.connect("com.attson.image").await.unwrap();
-            let (_, generation, _) = runtime.image_context(None).unwrap();
+            let (_, generation, _) = runtime.image_context("com.attson.image", None).unwrap();
             let scope = crate::plugin::image_selection::SelectionScope {
                 frame: "frame-1".into(),
                 generation,
@@ -5960,11 +6035,23 @@ mod tests {
                 .await
                 .is_err());
             assert!(runtime
-                .image_request("other-frame", method, params.clone(), || true)
+                .image_request(
+                    "com.attson.image",
+                    "other-frame",
+                    method,
+                    params.clone(),
+                    || true
+                )
                 .await
                 .is_err());
             let result = runtime
-                .image_request("frame-1", method, params.clone(), || true)
+                .image_request(
+                    "com.attson.image",
+                    "frame-1",
+                    method,
+                    params.clone(),
+                    || true,
+                )
                 .await
                 .unwrap();
             if method == "image.compress" {
@@ -5974,7 +6061,7 @@ mod tests {
             }
             assert!(!result.to_string().contains("private-file-grant"));
             assert!(runtime
-                .image_request("frame-1", method, params, || true)
+                .image_request("com.attson.image", "frame-1", method, params, || true)
                 .await
                 .is_err());
             let _ = stop.send(());
@@ -6083,7 +6170,7 @@ mod tests {
                 Arc::new(RecordingEventSink { sender }),
             );
             runtime.connect("com.attson.image").await.unwrap();
-            let (_, generation, _) = runtime.image_context(None).unwrap();
+            let (_, generation, _) = runtime.image_context("com.attson.image", None).unwrap();
             let scope = crate::plugin::image_selection::SelectionScope {
                 frame: "frame".into(),
                 generation,
@@ -6114,7 +6201,7 @@ mod tests {
                 json!({"inputToken":input})
             };
             let response = runtime
-                .image_request("frame", method, params, || true)
+                .image_request("com.attson.image", "frame", method, params, || true)
                 .await;
             assert!(
                 response.is_err(),
@@ -6124,6 +6211,7 @@ mod tests {
             runtime.revoke_image_frame("frame");
             let response = runtime
                 .image_request(
+                    "com.attson.image",
                     "next-frame",
                     "image.blob.cancel",
                     json!({"sessionId":"blob"}),
@@ -6144,7 +6232,7 @@ mod tests {
                 json!({"type":"image.resource.release","resourceId":"public-resource"})
             );
             assert!(events.try_recv().is_err());
-            let (_, _, client) = runtime.image_context(None).unwrap();
+            let (_, _, client) = runtime.image_context("com.attson.image", None).unwrap();
             assert!(!client.public_image_value(&json!("private-file-grant")));
             let mut disconnected = client.subscribe_disconnect();
             let _ = stop.send(());
@@ -6223,6 +6311,7 @@ mod tests {
             let request = tokio::spawn(async move {
                 request_runtime
                     .image_request(
+                        "com.attson.image",
                         "frame",
                         "image.blob.cancel",
                         json!({"sessionId":"blob"}),
@@ -6232,7 +6321,7 @@ mod tests {
             });
             seen_rx.await.unwrap();
             if revoke_service {
-                let (_, generation, _) = runtime.image_context(None).unwrap();
+                let (_, generation, _) = runtime.image_context("com.attson.image", None).unwrap();
                 runtime.invalidate_generation("com.attson.image", generation);
             } else {
                 valid.store(false, Ordering::SeqCst);

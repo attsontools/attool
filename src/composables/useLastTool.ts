@@ -20,10 +20,11 @@ const LEGACY_ID_MAP: Record<string, string> = {
 
 export function useLastTool(storage: KVStorage = localStorage) {
   const stored = storage.getItem(STORAGE_KEY);
-  const mapped = stored ? LEGACY_ID_MAP[stored] ?? stored : null;
+  const mapped = stored && !stored.startsWith('plugin:dev_') ? LEGACY_ID_MAP[stored] ?? stored : null;
   const lastToolId = ref<string | null>(mapped);
 
   function remember(id: string) {
+    if (id.startsWith('plugin:dev_')) return;
     lastToolId.value = id;
     storage.setItem(STORAGE_KEY, id);
   }

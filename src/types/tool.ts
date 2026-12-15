@@ -1,6 +1,6 @@
 export type ToolStatus = 'ready' | 'soon';
 
-export type ToolGroup = 'platform' | 'download' | 'edit' | 'network' | 'utility';
+export type ToolGroup = 'platform' | 'download' | 'edit' | 'network' | 'utility' | 'development';
 
 export type ToolIconId =
   | 'download'

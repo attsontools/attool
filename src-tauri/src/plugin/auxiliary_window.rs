@@ -328,7 +328,7 @@ impl AuxiliaryWindowRuntime {
                 "Auxiliary window payload is too large",
             ));
         }
-        if app_id == "com.attson.image" {
+        if super::development::manifest_id(app_id) == "com.attson.image" {
             if !super::image_contract::valid_activation(
                 window_id,
                 &payload,
@@ -466,7 +466,16 @@ impl AuxiliaryWindowRuntime {
                 );
                 let flags = window_flags(&declaration.presentation);
                 let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-                    .title(format!("{} - {}", plugin.name, window_id))
+                    .title(format!(
+                        "{}{} - {}",
+                        plugin.name,
+                        if super::development::identity(app_id).is_some() {
+                            " DEV"
+                        } else {
+                            ""
+                        },
+                        window_id
+                    ))
                     .visible(false)
                     .decorations(false)
                     .always_on_top(true)
@@ -1173,7 +1182,9 @@ impl AuxiliaryWindowRuntime {
         service_generation: u64,
         event: Value,
     ) {
-        if app_id == "com.attson.image" && !super::frame_resource::public_image_value(&event) {
+        if super::development::manifest_id(app_id) == "com.attson.image"
+            && !super::frame_resource::public_image_value(&event)
+        {
             return;
         }
         if event.get("type").and_then(Value::as_str) == Some("host.shortcuts.sync") {
