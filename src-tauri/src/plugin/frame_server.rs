@@ -4,7 +4,7 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, TryLockError,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -51,6 +51,55 @@ fn release_resources(resources: &ResourceMap, resource_id: &str) {
             }
         });
     }
+}
+
+fn reclaim_invalid_resources(resources: &ResourceMap) -> Result<(), PluginCommandError> {
+    let snapshot = resources
+        .read()
+        .map_err(|_| invalid_resource())?
+        .iter()
+        .map(|(token, resource)| (token.clone(), resource.clone()))
+        .collect::<Vec<_>>();
+    let mut invalid = Vec::new();
+    for (token, stored) in snapshot {
+        let reclaim = if stored.revoked.load(Ordering::Acquire) {
+            true
+        } else {
+            match stored.resource.try_lock() {
+                Ok(resource) => !resource_is_current(&resource, &stored.revoked),
+                Err(TryLockError::WouldBlock) => false,
+                Err(TryLockError::Poisoned(_)) => true,
+            }
+        };
+        if reclaim {
+            stored.revoked.store(true, Ordering::Release);
+            invalid.push((token, stored));
+        }
+    }
+    if invalid.is_empty() {
+        return Ok(());
+    }
+    let mut current = resources.write().map_err(|_| invalid_resource())?;
+    for (token, expected) in invalid {
+        if current
+            .get(&token)
+            .is_some_and(|stored| Arc::ptr_eq(stored, &expected))
+        {
+            current.remove(&token);
+        }
+    }
+    Ok(())
+}
+
+fn registration_is_current(session: &SessionControl, resource_id: &str, revision: u64) -> bool {
+    revision <= session.resource_revision
+        && revision >= session.resources_revoked_at
+        && revision
+            >= session
+                .resources_released_at
+                .get(resource_id)
+                .copied()
+                .unwrap_or(0)
 }
 
 const MAX_REQUEST_HEADER_BYTES: usize = 16 * 1024;
@@ -172,6 +221,46 @@ impl FrameSessionRuntime {
         resource: VerifiedResource,
         revision: u64,
     ) -> Result<PublicFrameResource, PluginCommandError> {
+        let resource_id = resource.descriptor.resource_id.clone();
+        let (resources, address, launch_token) = {
+            let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
+            let session = sessions
+                .get(session_id)
+                .filter(|session| {
+                    session
+                        .scope
+                        .as_ref()
+                        .is_some_and(|(id, v)| id == app_id && v == version)
+                })
+                .ok_or_else(invalid_resource)?;
+            if !registration_is_current(session, &resource_id, revision) {
+                return Err(invalid_resource());
+            }
+            (
+                session.resources.clone(),
+                session.address,
+                session.launch_token.clone(),
+            )
+        };
+        if !(resource.valid)()
+            || now_ms() > resource.descriptor.expires_at_ms
+            || !resource.binding_is_current()
+        {
+            return Err(invalid_resource());
+        }
+        reclaim_invalid_resources(&resources)?;
+        let token = Uuid::new_v4().simple().to_string();
+        let public = PublicFrameResource {
+            resource_id: resource_id.clone(),
+            url: format!(
+                "http://{}/{session_id}/{}/{RESOURCE_NAMESPACE}{token}",
+                address, launch_token
+            ),
+            mime: resource.descriptor.mime.clone(),
+            byte_length: resource.descriptor.byte_length,
+            width: resource.descriptor.width,
+            height: resource.descriptor.height,
+        };
         let sessions = self.sessions.lock().map_err(|_| invalid_resource())?;
         let session = sessions
             .get(session_id)
@@ -180,39 +269,17 @@ impl FrameSessionRuntime {
                     .scope
                     .as_ref()
                     .is_some_and(|(id, v)| id == app_id && v == version)
+                    && Arc::ptr_eq(&session.resources, &resources)
             })
             .ok_or_else(invalid_resource)?;
-        // Releasing an old background must not invalidate another resource's pending resolve.
-        if revision > session.resource_revision
-            || revision < session.resources_revoked_at
-            || revision
-                < session
-                    .resources_released_at
-                    .get(&resource.descriptor.resource_id)
-                    .copied()
-                    .unwrap_or(0)
-            || !(resource.valid)()
-            || now_ms() > resource.descriptor.expires_at_ms
-        {
+        if !registration_is_current(session, &resource_id, revision) {
             return Err(invalid_resource());
         }
-        let token = Uuid::new_v4().simple().to_string();
-        let mut resources = session.resources.write().map_err(|_| invalid_resource())?;
-        if resources.len() >= 128 {
+        let mut current = session.resources.write().map_err(|_| invalid_resource())?;
+        if current.len() >= 128 {
             return Err(invalid_resource());
         }
-        let public = PublicFrameResource {
-            resource_id: resource.descriptor.resource_id.clone(),
-            url: format!(
-                "http://{}/{session_id}/{}/{RESOURCE_NAMESPACE}{token}",
-                session.address, session.launch_token
-            ),
-            mime: resource.descriptor.mime.clone(),
-            byte_length: resource.descriptor.byte_length,
-            width: resource.descriptor.width,
-            height: resource.descriptor.height,
-        };
-        resources.insert(
+        current.insert(
             token,
             Arc::new(StoredResource {
                 resource_id: public.resource_id.clone(),
@@ -1492,6 +1559,275 @@ handlers.get('vite:preloadError')({ payload: new Error('preload failed') });
         runtime.revoke(&other.session_id);
         runtime.revoke(&unrelated.session_id);
     }
+
+    #[test]
+    fn registration_reclaims_invalid_resources_before_enforcing_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let valid = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for _ in 0..128 {
+            let valid = valid.clone();
+            register_video(
+                &runtime,
+                &session.session_id,
+                root.path(),
+                Arc::new(move || valid.load(std::sync::atomic::Ordering::Acquire)),
+            );
+        }
+
+        valid.store(false, std::sync::atomic::Ordering::Release);
+        assert!(runtime
+            .register_resource(
+                &session.session_id,
+                "com.attson.image",
+                "1.0.0",
+                verified_video(root.path(), Arc::new(|| true)),
+                runtime
+                    .resource_revision(&session.session_id, "com.attson.image")
+                    .unwrap(),
+            )
+            .is_ok());
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn registration_keeps_the_limit_for_current_resources() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        for _ in 0..128 {
+            register_video(
+                &runtime,
+                &session.session_id,
+                root.path(),
+                Arc::new(|| true),
+            );
+        }
+
+        assert!(runtime
+            .register_resource(
+                &session.session_id,
+                "com.attson.image",
+                "1.0.0",
+                verified_video(root.path(), Arc::new(|| true)),
+                runtime
+                    .resource_revision(&session.session_id, "com.attson.image")
+                    .unwrap(),
+            )
+            .is_err());
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn registration_preserves_inflight_resources_without_waiting_for_their_lock() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        let block = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocked = block.clone();
+        let (started, seen) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let resumed = Arc::new(std::sync::Mutex::new(resumed));
+        let wait = resumed.clone();
+        let inflight = register_video(
+            &runtime,
+            &session.session_id,
+            root.path(),
+            Arc::new(move || {
+                if blocked.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    let _ = started.send(());
+                    let _ = wait.lock().unwrap().recv();
+                }
+                true
+            }),
+        );
+        let current = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for _ in 0..127 {
+            let current = current.clone();
+            register_video(
+                &runtime,
+                &session.session_id,
+                root.path(),
+                Arc::new(move || current.load(std::sync::atomic::Ordering::Acquire)),
+            );
+        }
+        current.store(false, std::sync::atomic::Ordering::Release);
+        block.store(true, std::sync::atomic::Ordering::Release);
+        let url = inflight.url.clone();
+        let request_thread = std::thread::spawn(move || request(&url, "GET", &route(&url), &[]));
+        seen.recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+
+        let before = std::time::Instant::now();
+        let registered = runtime.register_resource(
+            &session.session_id,
+            "com.attson.image",
+            "1.0.0",
+            verified_video(root.path(), Arc::new(|| true)),
+            runtime
+                .resource_revision(&session.session_id, "com.attson.image")
+                .unwrap(),
+        );
+        assert!(registered.is_ok());
+        assert!(before.elapsed() < std::time::Duration::from_millis(500));
+
+        let _ = resume.send(());
+        assert!(response_text(&request_thread.join().unwrap()).starts_with("HTTP/1.1 200 OK"));
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn concurrent_registration_never_exceeds_the_session_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+        let runtime = FrameSessionRuntime::default();
+        let session = runtime
+            .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+            .unwrap();
+        for _ in 0..120 {
+            register_video(
+                &runtime,
+                &session.session_id,
+                root.path(),
+                Arc::new(|| true),
+            );
+        }
+        let workers = (0..32)
+            .map(|_| {
+                let runtime = runtime.clone();
+                let session_id = session.session_id.clone();
+                let root = root.path().to_path_buf();
+                std::thread::spawn(move || {
+                    runtime
+                        .register_resource(
+                            &session_id,
+                            "com.attson.image",
+                            "1.0.0",
+                            verified_video(&root, Arc::new(|| true)),
+                            0,
+                        )
+                        .is_ok()
+                })
+            })
+            .collect::<Vec<_>>();
+        let registered = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .filter(|registered| *registered)
+            .count();
+
+        assert_eq!(registered, 8);
+        let sessions = runtime.sessions.lock().unwrap();
+        assert_eq!(
+            sessions
+                .get(&session.session_id)
+                .unwrap()
+                .resources
+                .read()
+                .unwrap()
+                .len(),
+            128
+        );
+        drop(sessions);
+        runtime.revoke(&session.session_id);
+    }
+
+    #[test]
+    fn releases_during_validation_obey_the_final_registration_watermark() {
+        for action in ["unrelated", "target", "revoke"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("video"), b"0123456789").unwrap();
+            let runtime = FrameSessionRuntime::default();
+            let session = runtime
+                .start_scoped("com.attson.image", "1.0.0", "ui/index.html", reader())
+                .unwrap();
+            let block = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let blocked = block.clone();
+            let (started, seen) = std::sync::mpsc::channel();
+            let (resume, resumed) = std::sync::mpsc::channel();
+            let resumed = std::sync::Mutex::new(resumed);
+            let pending = verified_video(
+                root.path(),
+                Arc::new(move || {
+                    if blocked.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        let _ = started.send(());
+                        let _ = resumed.lock().unwrap().recv();
+                    }
+                    true
+                }),
+            );
+            let revision = runtime
+                .resource_revision(&session.session_id, "com.attson.image")
+                .unwrap();
+            block.store(true, std::sync::atomic::Ordering::Release);
+            let register_runtime = runtime.clone();
+            let session_id = session.session_id.clone();
+            let registration = std::thread::spawn(move || {
+                register_runtime.register_resource(
+                    &session_id,
+                    "com.attson.image",
+                    "1.0.0",
+                    pending,
+                    revision,
+                )
+            });
+            seen.recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap();
+
+            let update_runtime = runtime.clone();
+            let update_session_id = session.session_id.clone();
+            let (updated, update_complete) = std::sync::mpsc::channel();
+            let update = std::thread::spawn(move || {
+                match action {
+                    "unrelated" => update_runtime
+                        .release_resource(
+                            &update_session_id,
+                            "com.attson.image",
+                            "1.0.0",
+                            "previous-capture",
+                        )
+                        .unwrap(),
+                    "target" => update_runtime
+                        .release_resource(
+                            &update_session_id,
+                            "com.attson.image",
+                            "1.0.0",
+                            "video-1",
+                        )
+                        .unwrap(),
+                    "revoke" => update_runtime.revoke_app_resources("com.attson.image"),
+                    _ => unreachable!(),
+                }
+                let _ = updated.send(());
+            });
+            let update_result =
+                update_complete.recv_timeout(std::time::Duration::from_millis(500));
+            let _ = resume.send(());
+            update.join().unwrap();
+            assert!(
+                update_result.is_ok(),
+                "{action} waited for pending resource validation"
+            );
+            let registered = registration.join().unwrap();
+            assert_eq!(
+                registered.is_ok(),
+                action == "unrelated",
+                "unexpected registration result after {action}"
+            );
+            runtime.revoke(&session.session_id);
+        }
+    }
+
     #[test]
     fn resources_are_random_same_origin_scoped_and_support_head_and_bounded_ranges() {
         let root = tempfile::tempdir().unwrap();
